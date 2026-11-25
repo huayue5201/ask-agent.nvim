@@ -25,8 +25,44 @@ local function env(name)
 	return v
 end
 
+---The rex session this nvim lives in.
+--
+-- `$REX_SESSION` is set when rex starts the shell itself. An embedded editor (a client
+-- starting `nvim --embed` in a block) or a nested nvim often inherits only
+-- `$REX_BLOCK`, and without a session the map has nothing to draw — it silently fell
+-- back to the list. The block knows its session, so ask it (once per block).
+---@type { block: string, session: string }|nil
+local resolved_session
+
 function M.session()
-	return env("REX_SESSION")
+	local direct = env("REX_SESSION")
+	if direct then
+		return direct
+	end
+	local block = env("REX_BLOCK")
+	if not block then
+		return nil
+	end
+	if resolved_session and resolved_session.block == block then
+		return resolved_session.session
+	end
+	local cli = require("ask_agent.rex_cli").path()
+	if not cli then
+		return nil
+	end
+	local ok, res = pcall(function()
+		return vim.system({ cli, "block", "inspect", block, "--json" }, { text = true }):wait(2000)
+	end)
+	if not ok or not res or res.code ~= 0 then
+		return nil
+	end
+	local decoded, data = pcall(vim.json.decode, res.stdout)
+	local id = decoded and type(data) == "table" and data.session_id or nil
+	if type(id) ~= "string" or id == "" then
+		return nil
+	end
+	resolved_session = { block = block, session = id }
+	return id
 end
 
 function M.block()

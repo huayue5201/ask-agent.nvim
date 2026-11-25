@@ -16,4 +16,24 @@ assert(rex.parse_line('{"type":"session_event","payload":{}}') == nil, "session 
 
 rex.invalidate() -- must not throw with an empty cache
 
+-- Layout adapter: which session the map should draw. `$REX_SESSION` is authoritative;
+-- an embedded editor that only inherits `$REX_BLOCK` asks the block instead (spawns
+-- nothing without a CLI, so the no-CLI case is testable here).
+local layout = require("ask_agent.layouts").get("rex")
+local saved_session, saved_block = vim.env.REX_SESSION, vim.env.REX_BLOCK
+vim.env.REX_SESSION, vim.env.REX_BLOCK = "session:1", "block:1"
+assert(layout.session() == "session:1", "REX_SESSION wins")
+vim.env.REX_SESSION = nil
+local cli = require("ask_agent.rex_cli")
+local path = cli.path
+cli.path = function()
+	return nil
+end
+assert(layout.session() == nil, "no session and no rex CLI -> cannot resolve")
+assert(layout.available() == false, "the map is unusable without a session")
+cli.path = path
+vim.env.REX_BLOCK = nil
+assert(layout.session() == nil, "no rex at all -> nil")
+vim.env.REX_SESSION, vim.env.REX_BLOCK = saved_session, saved_block
+
 print("REX OK")

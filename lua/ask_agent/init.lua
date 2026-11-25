@@ -777,13 +777,25 @@ local function choose_target(restrict, cb, target_id, o)
 	end
 	open_map = function()
 		local ok, opened = pcall(map_select, restrict, cands, note_avoid, cb, show_list)
-		return ok and opened
+		if not ok then
+			-- A configured map that silently turns into a list reads as "the map is gone":
+			-- say why it could not open instead of hiding the error.
+			vim.notify(("ask-agent: the map picker could not open (%s)"):format(tostring(opened)), vim.log.levels.WARN)
+			return false
+		end
+		if not opened then
+			vim.notify(
+				"ask-agent: the map picker has no cell to draw (no layout adapter, or no candidate sits in its panes); showing the list",
+				vim.log.levels.DEBUG
+			)
+		end
+		return opened
 	end
 
 	if picker == "map" and open_map() then
 		return
 	end
-	-- No layout adapter / candidates have no registered position / error → quietly fall back to the list
+	-- No layout adapter / candidates have no registered position / error → fall back to the list
 	show_list()
 end
 
