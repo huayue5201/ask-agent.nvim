@@ -3,12 +3,11 @@
 --
 -- A single backend may host different agents (e.g. several picked up from tmux),
 -- so icons resolve from "instance id" first and backend id second. Glyphs live in
--- common-use or Nerd Font ranges; build them with nr2char to keep the source and
--- any sync process from mangling private-use codepoints -- but this is a
--- hand-edited table, so literals are fine as long as they render.
+-- common-use or Nerd Font (private-use) ranges and are written as literals here, so
+-- a reader can see the mark itself instead of a codepoint. A sync process that
+-- mangles private-use bytes can rewrite them with vim.fn.nr2char(0xF0C0B).
 --
--- To switch to a Nerd Font glyph, write the entry as vim.fn.nr2char(0xF0C0B) or
--- override it with setup({ icons = { pi = "π" } }).
+-- Override any of them with setup({ icons = { pi = "π" } }).
 --
 -- Everything the UI draws -- state marks, task marks, tree folds, spinner frames and
 -- the dashboard header -- lives here too, under the "ui" group, so one table
@@ -21,12 +20,12 @@ local M = {}
 local api = vim.api
 
 ---Unknown agents get a robot: nf-md-robot (U+F06A9)
-M.fallback = vim.fn.nr2char(0xF06A9)
+M.fallback = ""
 
 ---Everything that is not an agent icon, so users can restyle the whole UI from one place.
 local DEFAULTS = {
 	-- dashboard winbar / notification prefix
-	header = vim.fn.nr2char(0xF06A9),
+	header = "",
 	-- one mark per agent state (state.lua states)
 	state = {
 		blocked = "⚠",
@@ -60,9 +59,9 @@ local glyphs = {
 	-- pi's mark is π
 	pi = "π",
 	-- Claude Code's spinner asterisk, also its product mark
-	claude = vim.fn.nr2char(0x273B),
+	claude = "✻",
 	-- any other CLI agent running in a terminal: nf-fa-terminal
-	generic = vim.fn.nr2char(0xF120),
+	generic = "󱚠",
 }
 
 ---Primary icon colour (brand colour). Unlisted keys return nil, and the caller

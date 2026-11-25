@@ -787,6 +787,14 @@ local function open_node(node)
 		return
 	end
 	if node.kind == "agent" then
+		-- an agent that asked us something over the bridge is holding still for
+		-- this answer: the card is what <CR> should open, not its viewer
+		if node.rec.state == "blocked" then
+			local okp, prompt = pcall(require, "ask_agent.prompt")
+			if okp and prompt.open_for(node.rec.key) then
+				return
+			end
+		end
 		view_agent(node.rec)
 		return
 	end
@@ -853,6 +861,7 @@ KEYS = {
 	},
 	{ "jump", "J", "Jump to the agent's own window (rex/tmux), where it really runs" },
 	{ "send", "s", "Send a question to that agent" },
+	{ "prompt", "p", "Reply to what this agent is asking: its card, or keys typed into its pane" },
 	{ "send_queue", "S", "Send every queued question routed to it" },
 	{ "ack", "a", "Acknowledge a done/blocked agent" },
 	{ "cancel", "C", "Cancel the agent's running turn (backends that can, e.g. deck)" },
@@ -1101,6 +1110,24 @@ local function attach(bufnr)
 			kind = "agent",
 			fn = function(node)
 				flush_queue(node.rec)
+			end,
+		},
+		prompt = {
+			kind = "agent",
+			fn = function(node)
+				local okp, prompt = pcall(require, "ask_agent.prompt")
+				if not okp then
+					return
+				end
+				-- A card it already asked for over the bridge wins: that one is
+				-- holding the agent, so answering it is the whole point.
+				if prompt.open_for(node.rec.key) then
+					return
+				end
+				local e, err = prompt.compose(node.rec.key)
+				if not e then
+					notify.notify("[ask_agent] " .. tostring(err), vim.log.levels.WARN)
+				end
 			end,
 		},
 		ack = {

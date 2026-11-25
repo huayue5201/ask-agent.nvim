@@ -186,5 +186,44 @@ local pane_only = jump.find({ herdr = { pane = "w1:p9" } })
 assert(pane_only and pane_only.id == "herdr", "a pane id alone is enough")
 assert(jump.find({ pane = "%2" }).id == "tmux", "plain tmux pane still goes to tmux")
 
+-- 8. answering a dialog: keys only, and a text answer is refused rather than
+--    half-typed into an approval prompt
+calls = {}
+vim.system = function(cmd, _, cb)
+	calls[#calls + 1] = cmd
+	local res = { code = 0, stdout = '{"result":{"ok":true}}', stderr = "" }
+	if cb then
+		cb(res)
+		return {}
+	end
+	return {
+		wait = function()
+			return res
+		end,
+	}
+end
+local target = { id = "alpha", herdr = { agent = "alpha" } }
+assert(herdr.respond(target, "id-1", { confirmed = true }))
+assert(vim.deep_equal(calls[#calls], { "herdr", "agent", "send-keys", "alpha", "y" }), "confirm types y")
+assert(herdr.respond(target, "id-2", { confirmed = false }))
+assert(vim.deep_equal(calls[#calls], { "herdr", "agent", "send-keys", "alpha", "n" }), "a no types n")
+assert(herdr.respond(target, "id-3", { index = 3 }))
+assert(vim.deep_equal(calls[#calls], { "herdr", "agent", "send-keys", "alpha", "3" }), "a select types its index")
+assert(herdr.respond(target, "id-4", { cancelled = true }))
+assert(vim.deep_equal(calls[#calls], { "herdr", "agent", "send-keys", "alpha", "esc" }), "cancel types esc")
+local function sent_keys()
+	local n = 0
+	for _, c in ipairs(calls) do
+		if c[2] == "send-keys" then
+			n = n + 1
+		end
+	end
+	return n
+end
+local before = sent_keys()
+local okr, errr = herdr.respond(target, "id-5", { value = "feat/x" })
+assert(okr == false and tostring(errr):match("not type text"), "free text refused: " .. tostring(errr))
+assert(sent_keys() == before, "a refused answer types nothing")
+
 vim.system = real_system
 print("OK")

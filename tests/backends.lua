@@ -76,6 +76,29 @@ end)()
 assert(#panes == 1 and panes[1].pane == "%1", "tmux_panes should filter by predicate")
 assert(#g.tmux_panes_by_cmd("claude")() == 1, "tmux_panes_by_cmd fixture sanity")
 
+-- 2b. answering a dialog: keys go straight in, text is pasted and entered
+local typed = {}
+vim.system = function(cmd, o)
+	typed[#typed + 1] = { argv = cmd, stdin = o and o.stdin }
+	return {
+		wait = function()
+			return { code = 0, stdout = "", stderr = "" }
+		end,
+	}
+end
+assert(be.respond(t2, "id-1", { confirmed = true }))
+assert(vim.deep_equal(typed[#typed].argv, { "tmux", "send-keys", "-t", "%1", "y" }), "confirm types y")
+assert(be.respond(t2, "id-2", { index = 2 }))
+assert(vim.deep_equal(typed[#typed].argv, { "tmux", "send-keys", "-t", "%1", "2" }), "a select types its index")
+assert(be.respond(t2, "id-3", { cancelled = true }))
+assert(vim.deep_equal(typed[#typed].argv, { "tmux", "send-keys", "-t", "%1", "Escape" }), "cancel types Escape")
+typed = {}
+assert(be.respond(t2, "id-4", { value = "feat/x" }))
+assert(#typed == 3, "text costs three tmux calls: " .. #typed)
+assert(typed[1].argv[2] == "load-buffer" and typed[1].stdin == "feat/x", "the text is the buffer")
+assert(typed[2].argv[2] == "paste-buffer", "then pasted")
+assert(vim.deep_equal(typed[3].argv, { "tmux", "send-keys", "-t", "%1", "Enter" }), "then entered")
+
 -- 4. a 12-line hand-written backend is enough: registered, probed, picked
 vim.system = orig_system
 local sent = {}

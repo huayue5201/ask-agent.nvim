@@ -72,33 +72,34 @@ assert(state.statusline({ animated = false }) == "", "no agents is an empty stri
 -- working first, with the count; the spinner frame is left to the animated path
 add("w1", { running = true, state = "working" })
 add("w2", { running = true, state = "working" })
-assert(line() == "◐2", "working renders as mark + count, got " .. line())
+assert(line() == "◐ 2", "working renders as mark + count, got " .. line())
 
 -- confirmation and question are separate segments: one wants a yes, the other an answer
 add("b1", { running = true, state = "blocked", kind = "permission" })
 add("b2", { running = true, state = "blocked", kind = "auth" })
 add("q1", { running = true, state = "blocked", kind = "question" })
-assert(line() == "◐2 ⚠2 ?1", "blocked splits into confirm + question, got " .. line())
+assert(line() == "◐ 2 ⚠ 2 ?1", "blocked splits into confirm + question, got " .. line())
 
 -- a blocked agent with no kind still counts as "waiting for you"
 add("b3", { running = true, state = "blocked" })
-assert(line() == "◐2 ⚠3 ?1", "kindless blocked counts as confirm, got " .. line())
+assert(line() == "◐ 2 ⚠ 3 ?1", "kindless blocked counts as confirm, got " .. line())
 
 -- done only counts while unread, and ack is what clears it
 add("d1", { running = true, state = "done" })
-assert(line():find("✓1", 1, true), "an unread done shows, got " .. line())
+assert(line():find("✓ 1", 1, true), "an unread done shows, got " .. line())
 state.ack("fake:d1")
 assert(not line():find("✓", 1, true), "ack clears the done segment, got " .. line())
 
 -- errors are the last of the "needs you" group
 add("e1", { running = true, state = "error" })
-assert(line():find("✗1", 1, true), "an error shows, got " .. line())
+assert(line():find("✗ 1", 1, true), "an error shows, got " .. line())
 
 -- segment order is fixed: working, confirm, question, done, error
-local parts = vim.split(line(), " ")
-assert(parts[1] == "◐2", "working leads, got " .. line())
-assert(parts[2] == "⚠3", "confirm second, got " .. line())
-assert(parts[3] == "?1", "question third, got " .. line())
+local order = line()
+local iw = order:find("◐", 1, true)
+local ic = order:find("⚠", 1, true)
+local iq = order:find("?", 1, true)
+assert(iw and ic and iq and iw < ic and ic < iq, "working, confirm, question in that order, got " .. order)
 
 -- idle is hidden while anything above is happening …
 add("i1", { running = true, state = "idle" })
@@ -109,8 +110,8 @@ clear()
 add("i1", { running = true, state = "idle" })
 add("i2", { running = true, state = "idle" })
 add("i3", { running = true, state = "idle" })
-assert(line() == "●3", "idle alone shows its count, got " .. line())
-assert(line({ idle = true }) == "●3", "idle = true keeps it, got " .. line())
+assert(line() == "● 3", "idle alone shows its count, got " .. line())
+assert(line({ idle = true }) == "● 3", "idle = true keeps it, got " .. line())
 assert(line({ idle = false }) == "", "idle = false hides it entirely, got " .. line())
 
 -- exited agents are history: they never inflate a count
@@ -127,7 +128,7 @@ assert(
 	spin:match("^" .. vim.pesc(icons.spin(0)):sub(1, 3)) or spin:find("%d$"),
 	"animated chunk ends in a count, got " .. spin
 )
-assert(spin ~= "◐1", "animated mode uses the spinner, not the static mark, got " .. spin)
+assert(spin ~= "◐ 1", "animated mode uses the spinner, not the static mark, got " .. spin)
 local frames = {}
 for _ = 1, 3 do
 	frames[state.statusline({ animated = true })] = true

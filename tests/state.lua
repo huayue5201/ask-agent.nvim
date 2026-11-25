@@ -72,7 +72,7 @@ state.refresh()
 local a = state.get("fake:a")
 assert(a.state == "done", "turn that ended after our send is done")
 assert(a.unread, "done is unread")
-assert(state.statusline() == "✓1", "statusline counts the finished turn: " .. state.statusline())
+assert(state.statusline() == "✓ 1", "statusline counts the finished turn: " .. state.statusline())
 assert(#a.tasks == 1 and a.tasks[1].status == "done", "the sent turn is logged and marked done")
 assert(a.tasks[1].text == "review this", "task text is the first line sent")
 
@@ -88,7 +88,7 @@ assert(#state.all({ correlation = { plugin = "todo2", key = "nope" } }) == 0, "u
 state.ack("fake:a")
 -- acked done drops out; both agents are idle by now, so the chunk says exactly that
 assert(not state.statusline():find("✓", 1, true), "acked done is not counted")
-assert(state.statusline():match("^●%d+$"), "only idle left: " .. state.statusline())
+assert(state.statusline():match("^● %d+$"), "only idle left: " .. state.statusline())
 state.refresh()
 assert(state.get("fake:a").state == "idle", "acked done falls back to idle")
 
@@ -99,7 +99,7 @@ vim.wait(20)
 local b = state.get("fake:b")
 assert(b.state == "blocked" and b.kind == "permission", "rex status wins")
 assert(state.all()[1].key == "fake:b", "blocked first")
-assert(state.statusline() == "⚠1", "blocked counted: " .. state.statusline())
+assert(state.statusline() == "⚠ 1", "blocked counted: " .. state.statusline())
 
 -- events fire once per state change
 local seen = {}

@@ -339,6 +339,12 @@ local function notify_change(rec)
 		return
 	end
 	if rec.state == "blocked" then
+		-- A rendered card supersedes the notification: the question is already on
+		-- screen, and interrupting a user who is looking at it only makes noise.
+		local okp, prompt = pcall(require, "ask_agent.prompt")
+		if okp and prompt.count(rec.key) > 0 then
+			return
+		end
 		local key = (rec.kind and M.messages[rec.kind] ~= nil) and rec.kind or "blocked"
 		announce(rec, key, { kind = rec.kind or "", state = rec.state })
 	elseif rec.state == "done" then
@@ -915,14 +921,14 @@ end
 
 ---One statusline chunk: what the agents are doing, most urgent first.
 ---
----    ⠹2 ⚠1 ?1 ✓3 ✗1
----    │  │  │  │  └ errors
----    │  │  │  └ finished turns you have not looked at yet
----    │  │  └ waiting for an answer to a question
----    │  └ waiting for your confirmation / credentials
+---    ⠹ 2 ⚠ 1 ? 1 ✓ 3 ✗ 1
+---    │   │   │   │   └ errors
+---    │   │   │   └ finished turns you have not looked at yet
+---    │   │   └ waiting for an answer to a question
+---    │   └ waiting for your confirmation / credentials
 ---    └ working (animated; plain ◐ when animated = false)
 ---
----`idle` only shows when there is nothing else: a quiet `●3` says "three agents are
+---`idle` only shows when there is nothing else: a quiet `● 3` says "three agents are
 ---up and doing nothing", which is exactly what you want to know when the rest is empty.
 ---Empty string = no agents at all.
 ---@param opts? { animated?: boolean, idle?: boolean }
@@ -941,7 +947,7 @@ function M.statusline(opts)
 
 	if c.working > 0 then
 		local spin = (opts.animated == false) and mark("working") or icons.spin(frame())
-		add(spin .. c.working)
+		add(spin .. " " .. c.working)
 	end
 	-- permission/auth ("waiting for you") and question are different things to do:
 	-- one needs a yes/no, the other needs an answer
@@ -949,16 +955,16 @@ function M.statusline(opts)
 	-- without a kind still wants you, and it needs a confirmation, not an answer
 	local confirm = c.blocked - c.question
 	if confirm > 0 then
-		add(mark("blocked") .. confirm)
+		add(mark("blocked") .. " " .. confirm)
 	end
 	if c.question > 0 then
 		add("?" .. c.question)
 	end
 	if c.done > 0 then
-		add(mark("done") .. c.done)
+		add(mark("done") .. " " .. c.done)
 	end
 	if c.error > 0 then
-		add(mark("error") .. c.error)
+		add(mark("error") .. " " .. c.error)
 	end
 	-- idle is the fallback: interesting only when nothing above is happening, unless the
 	-- caller asked for it always (true) or never (false)
@@ -967,7 +973,7 @@ function M.statusline(opts)
 		want_idle = #parts == 0
 	end
 	if want_idle and c.idle > 0 then
-		add(mark("idle") .. c.idle)
+		add(mark("idle") .. " " .. c.idle)
 	end
 	if opts.animated ~= false then
 		animate(c.working > 0)

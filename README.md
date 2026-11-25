@@ -72,7 +72,7 @@ the same agent is mirrored into a float, terminal mode, `<C-q>` to close.
   dispatched, it jumps to the code anchor that task carries, and on a turn of your own
   it opens the agent (see `v` for the diff). Blocked prompts, finished turns, failures and
   an agent exiting mid-turn are reported through `vim.notify`; `ask_agent.statusline()`
-  puts the counts (`⠹2 ⚠1 ?1 ✓3`) where you want them.
+  puts the counts (`⠹ 2 ⚠ 1 ? 1 ✓ 3`) where you want them.
 - **View an agent without leaving Neovim** — `<CR>` on an agent in the sidebar opens
   a float that shows the *same* agent, live, in the terminal you already run it in
   (rex, tmux, herdr). A second display, not a copy: the agent keeps its session,
@@ -497,11 +497,11 @@ require("ask_agent").setup({
 	-- the `ui` group styles the interface. This block is the default, verbatim.
 	icons = {
 		pi = "π",
-		claude = vim.fn.nr2char(0x273B),
-		generic = vim.fn.nr2char(0xF120),
-		fallback = vim.fn.nr2char(0xF06A9), -- unknown agents
+		claude = "✻",
+		generic = "󰄠",
+		fallback = "󰚩", -- unknown agents
 		ui = {
-			header = vim.fn.nr2char(0xF06A9), -- dashboard winbar / notification prefix
+			header = "󰚩", -- dashboard winbar / notification prefix
 			state = {
 				blocked = "⚠",
 				done = "✓",
@@ -915,6 +915,62 @@ Tools: `agents`, `ask`, `task`, `status` — the same actions as the
 bridge, forwarded to the nvim instance working in the current directory (or
 `$ASK_AGENT_SOCK`). It is python3 + `nvim` only; nothing to install.
 
+## The reverse channel (the agent asks, you answer)
+
+Everything above is one direction: you send a question, the agent writes files.
+The other half is the agent stopping to ask *you* — "run this command?", "which
+file did you mean?" — and Neovim answering.
+
+The agent posts a request over the same bridge and waits (`docs/rpc-extension-ui.md`
+calls the shape an `extension_ui_request`; this module speaks it unchanged, so an
+ACP/RPC client could drive the same card later):
+
+```json
+{"action":"prompt","id":"a1","method":"select","title":"Run it?",
+ "message":"rm -rf build/","options":["Allow","Block"],"key":"pi:4123",
+ "timeout":120000}
+```
+
+Neovim renders a card with the same keys the agent's own UI would use — `1`–`9`
+pick an option, `<CR>` submits the line under the cursor, `i` types a free-form
+answer, `x` cancels (the agent falls back to its own terminal prompt, it is never
+guessed for), `q` hides it without answering. `:AskAgentAnswer [text]` reopens the
+card or answers it directly.
+
+The answer is the contract: one JSON file per request, written atomically to
+`<cache>/ask-agent/answers/<id>.json` and polled by the agent.
+
+Two agents cannot poll a file: those whose dialog lives in their own terminal
+(`herdr`, `tmux`) have no request object to post. For them the card is built on
+Neovim's side instead — `p` in the dashboard, or `:AskAgentAnswer` when nothing is
+pending — and the answer is typed into the pane: a confirm is `y`/`n`, a select is
+its index, free text is pasted and entered. `herdr agent send-keys` can only press
+keys, so a text answer is refused there rather than half-typed into an approval
+prompt. A backend implements this as `respond(target, id, answer)`; when there is
+no such hook the card refuses to open, because an answer nobody receives is worse
+than no card.
+
+Guarantees worth relying on:
+
+- **Idempotent by `id`** — a retried request (socket reconnect, extension reload)
+  returns the current status and its answer instead of a second card.
+- **Answered once** — a second answer is refused, not delivered again.
+- **Never answered late** — when the request carries a `timeout`, the agent resolves
+  itself with a default; the card just disappears `2s` later and writes nothing, so
+  the two can never disagree about who answered.
+- **Nothing left hanging** — `VimLeavePre` answers everything still open with
+  `{cancelled:true}`, so closing Neovim never strands an agent.
+- **No notification noise** — a rendered card supersedes the "is waiting for you"
+  notification for that agent.
+
+For `pi`, [`extensions/nvim-context.ts`](extensions/nvim-context.ts) exposes it as
+the `nvim_ask` tool (with a fallback to pi's own terminal prompt when no Neovim
+instance is reachable), and uses the same card as a permission gate: a destructive
+`bash` call (`rm -rf`, `git reset --hard`, `sudo`, `curl … | sh`, `DROP TABLE`, …)
+asks you first and is blocked when you say no. `ASK_AGENT_PERM=off` turns the gate
+off; without Neovim, and outside the TUI, it fails open rather than blocking work
+nobody can approve.
+
 ## API
 
 ```lua
@@ -933,7 +989,7 @@ ask.task(key)                 -- newest task handed to that agent
 ask.agents(opts)              -- every instance, most urgent first ({ state, backend, correlation })
 ask.on(event, fn)             -- "state" | "update" | "done" | "blocked" | "error"; returns unsubscribe
 ask.wait(key, want, ms, cb)   -- cb(rec) once that instance reaches a state (cb(nil) on timeout)
-ask.statusline(opts)          -- "⠹2 ⚠1 ?1 ✓3"; empty when no agent is up
+ask.statusline(opts)          -- "⠹ 2 ⚠ 1 ? 1 ✓ 3"; empty when no agent is up
                               -- { animated = true, idle = false }
 ask.dashboard(opts)           -- open the sidebar ({ pos = "right", width = 40 }; pos = "left" moves it)
 ask.goto_anchor(a)            -- jump to a captured anchor (false + reason if gone)
@@ -996,12 +1052,12 @@ highlight groups — put it in `vim.o.statusline`, a lualine section or anything
 else that takes a string:
 
 ```
-⠹2 ⚠1 ?1 ✓3 ✗1 ●2
-│  │  │  │  │  └ idle agents (only when nothing above is happening)
-│  │  │  │  └ failed
-│  │  │  └ finished turns you have not looked at yet
-│  │  └ waiting for an answer to a question
-│  └ waiting for your confirmation or credentials
+⠹ 2 ⚠ 1 ? 1 ✓ 3 ✗ 1 ● 2
+│   │   │   │   │   └ idle agents (only when nothing above is happening)
+│   │   │   │   └ failed
+│   │   │   └ finished turns you have not looked at yet
+│   │   └ waiting for an answer to a question
+│   └ waiting for your confirmation or credentials
 └ working, spinner animated at `tick` ms
 ```
 
@@ -1012,7 +1068,7 @@ else that takes a string:
 - `✓` disappears when you acknowledge (`a`) or dismiss (`d`) the turn — it counts
   what you have not seen, not what finished.
 - `●` is the fallback: it appears only when the other segments are empty, so an idle
-  fleet of three reads `●3` and nothing else. Pass `idle = false` to hide it,
+  fleet of three reads `● 3` and nothing else. Pass `idle = false` to hide it,
   `idle = true` to keep it next to the others, `animated = false` for a static `◐`.
 
 ```lua
@@ -1212,7 +1268,8 @@ instead of flashing a float that closes itself again.
 
 | Key | On an agent | On a task |
 | --- | --- | --- |
-| `<CR>` | show it in a viewer float | jump to the anchor of a task another tool dispatched; open the agent for a turn of your own |
+| `<CR>` | show it in a viewer float (a blocked agent that asked over the bridge opens its card instead) | jump to the anchor of a task another tool dispatched; open the agent for a turn of your own |
+| `p` | reply to what it is asking: its card, or keys typed into its own pane | |
 | `J` | jump out to the agent's own window (rex/tmux) | jump out to its agent's window |
 | `s` / `S` | send / flush every queued question routed to it | |
 | `a` / `d` | acknowledge / dismiss | delete the queued question |

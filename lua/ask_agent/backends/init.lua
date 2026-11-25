@@ -30,14 +30,19 @@
 --   cancel     fun(target, cb)              optional: abort a running turn (deck does).
 --                                            `cb(ok, err)` reports the outcome; without it the
 --                                            dashboard's cancel key and :AskAgentCancel refuse.
+--   respond    fun(target, id, answer)        optional: deliver a card answer (prompt.lua).
+--                                            The answer file is always written; a backend
+--                                            with an inert terminal (tmux/rex) can also type
+--                                            the keys the agent's own UI waits for.
 --   stale_targets fun(): table[]             recently exited instances, shown greyed out in
 --                                            the picker so the user sees what is *not* running
 --
 -- Adding a new agent means writing `lua/ask_agent/backends/<name>.lua`, or
 -- creating one in three lines with the `generic.tmux()` factory from
 -- `lua/ask_agent/backends/generic.lua`. Neither requires touching this file.
--- Only "deliver to an already running process" is supported here; spawning,
--- reading stdout and session management belong to codecompanion.
+-- Only "talk to an already running process" is supported here: deliver to it,
+-- hear back from it (`result`), answer it (`prompt`/`answer`). Spawning, reading
+-- stdout and session management belong to codecompanion.
 
 local M = {}
 

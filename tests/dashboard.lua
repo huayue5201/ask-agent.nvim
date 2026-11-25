@@ -8,6 +8,9 @@ local queue = require("ask_agent.queue")
 local view = require("ask_agent.view")
 local dashboard = require("ask_agent.dashboard")
 local aliases = require("ask_agent.aliases")
+-- loaded here, not at the end: the test changes cwd, and "." on the runtimepath
+-- stops resolving after that
+local prompt = require("ask_agent.prompt")
 
 aliases.setup({ file = "/tmp/ask-agent-dashboard-aliases.json" })
 vim.fn.delete("/tmp/ask-agent-dashboard-aliases.json")
@@ -653,5 +656,44 @@ local reused_ok = context.jump_to({ buf = reused, bufname = "/nowhere/other.lua"
 assert(not reused_ok, "a recycled buffer number is not trusted")
 vim.fn.delete(stale)
 vim.fn.delete(other)
+
+-- `p` answers what the agent is asking: its card if it posted one over the bridge,
+-- otherwise a card that types the answer into its own terminal UI
+prompt.setup({ auto_open = false, dir = vim.fn.tempname() })
+local typed = {}
+mod.probe = function(t)
+	return { running = true, state = t.id == "a" and "blocked" or "idle", kind = "permission", msg = "Allow rm -rf?" }
+end
+mod.respond = function(_, id, answer)
+	typed[#typed + 1] = { id = id, answer = answer }
+	return true
+end
+state.refresh()
+dashboard.open(nil, { width = 50 })
+vim.wait(30)
+vim.api.nvim_win_set_cursor(0, { row("api%-worker"), 0 })
+vim.api.nvim_feedkeys("p", "x", false)
+vim.wait(50)
+local card = prompt.pending("fake:a")[1]
+assert(card and card.method == "confirm", "p opens a card for the blocked agent")
+assert(card.message == "Allow rm -rf?", "the card carries the agent's question: " .. tostring(card.message))
+assert(
+	prompt.answer(card.id, { confirmed = false }) and typed[#typed].answer.confirmed == false,
+	"the answer is typed into its pane"
+)
+
+-- a card the agent asked for over the bridge wins over a new one
+local req =
+	prompt.request({ id = "dash-1", method = "select", title = "Which file?", options = { "a", "b" }, key = "fake:a" })
+assert(req.ok, "request over the bridge")
+dashboard.open(nil, { width = 50 })
+vim.wait(30)
+vim.api.nvim_win_set_cursor(0, { row("api%-worker"), 0 })
+vim.api.nvim_feedkeys("p", "x", false)
+vim.wait(50)
+local shown = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+assert(shown:find("Which file?", 1, true), "the waiting card is what opens, not a second one")
+assert(prompt.count("fake:a") == 1, "no duplicate card")
+prompt.cancel_all()
 
 print("DASHBOARD OK")

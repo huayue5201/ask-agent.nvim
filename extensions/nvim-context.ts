@@ -32,6 +32,8 @@ const ASK_DIR = path.join(CACHE_ROOT, "pi-agent", "ask");
 const PID = process.pid;
 const ASK_SOCK = path.join(ASK_DIR, `${PID}.sock`);
 const ASK_REG = path.join(ASK_DIR, `${PID}.json`);
+/** nvim 侧 lua/ask_agent/prompt.lua 把回答写在这里（原子 rename）；本扩展读完即删 */
+const ANSWERS_DIR = path.join(CACHE_ROOT, "ask-agent", "answers");
 /**
  * 这个 pi 是被 ACP/RPC 客户端（codecompanion 经 pi-acp 用 `pi --mode rpc` 拉起）托管的吗？
  * 是的话会话归那个客户端所有：往这里 sendUserMessage，回复只会流向它，
@@ -182,6 +184,61 @@ function rpc<T = any>(sock: string, request: Record<string, unknown>, timeoutMs 
 			},
 		);
 	});
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type PromptRequest = {
+	method: "select" | "confirm" | "input" | "editor";
+	title: string;
+	message?: string;
+	options?: string[];
+	placeholder?: string;
+	/** nvim 侧用它决定卡片何时自行消失（agent 先超时，文件绝不后写） */
+	timeout?: number;
+};
+
+type PromptAnswer = { value?: string; confirmed?: boolean; cancelled?: boolean };
+
+function answerPath(id: string): string {
+	return path.join(ANSWERS_DIR, `${id.replace(/[^A-Za-z0-9_.-]/g, "_")}.json`);
+}
+
+/**
+ * 让用户在他自己的 nvim 里回答（浮窗卡片）。
+ *
+ * 这里只是在等一个文件：卡片怎么画、用户多久回来，都与 agent 无关。等待期间
+ * 不阻塞 pi 的其它工作之外的东西 —— 这是"agent 停下来问"，本来就要停。
+ */
+async function askNvim(
+	instance: Instance,
+	req: PromptRequest,
+	timeoutMs: number,
+	signal?: AbortSignal,
+): Promise<PromptAnswer> {
+	const id = `pi-${PID}-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 8)}`;
+	const asked = await rpc<{ ok: boolean; error?: string }>(instance.sock, { action: "prompt", id, ...req }, 8000);
+	if (asked?.ok === false) throw new Error(asked.error ?? "nvim refused the prompt");
+	const file = answerPath(id);
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (signal?.aborted) {
+			await rpc(instance.sock, { action: "answer", id, cancelled: true }, 4000).catch(() => {});
+			throw new Error("cancelled");
+		}
+		let body: { answer?: PromptAnswer } | undefined;
+		try {
+			body = JSON.parse(await readFile(file, "utf8"));
+		} catch {
+			body = undefined;
+		}
+		if (body) {
+			await unlink(file).catch(() => {});
+			return body.answer ?? {};
+		}
+		await sleep(120);
+	}
+	throw new Error("the user did not answer in time");
 }
 
 function label(i: Instance): string {
@@ -569,6 +626,155 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 			}
 
 			return { content: [{ type: "text", text }], details: { ...res, sock: instance.sock, pid: instance.pid } };
+		},
+	});
+
+	// ---- 权限闸门：destructive 命令默认问人，不走卡片就退回 pi 自己的确认 ----
+	// `ASK_AGENT_PERM=off` 关掉。没有 nvim 实例又不是 TUI（rpc/print 模式）时放行：
+	// 那张卡片根本没人看，问下去只会把无人值守的跑批卡死。
+	const DANGEROUS: RegExp[] = [
+		/\brm\s+(-[A-Za-z]*[rf][A-Za-z]*\s+)+/,
+		/\bgit\s+(push\s+(--force|-f)\b|reset\s+--hard\b|clean\s+-[A-Za-z]*f)/,
+		/\b(mkfs|dd)\s/,
+		/\bchmod\s+(-R\s+)?777\b/,
+		/\bchown\s+-R\b/,
+		/\b(curl|wget)\b[^|]*\|\s*(ba|z|da)?sh\b/,
+		/\bsudo\b/,
+		/\b(DROP|TRUNCATE)\s+(TABLE|DATABASE)\b/i,
+		/\bnpm\s+publish\b/,
+		/\b(shutdown|reboot|halt)\b/,
+		/>\s*\/dev\/(sd|nvme|disk)/,
+	];
+	const PERM_TIMEOUT = 120_000;
+
+	pi.on("tool_call", async (event, ctx) => {
+		const perm = (process.env.ASK_AGENT_PERM ?? "nvim").toLowerCase();
+		if (perm === "off" || perm === "0" || perm === "false") return;
+		if (event.toolName !== "bash") return;
+		const input = event.input as { command?: unknown } | undefined;
+		const command = typeof input?.command === "string" ? input.command : "";
+		if (!command || !DANGEROUS.some((re) => re.test(command))) return;
+
+		const req: PromptRequest = {
+			method: "confirm",
+			title: "允许执行这条命令？",
+			// 只给一眼能判断的部分：整条命令进卡片正文，太长的截断
+			message: command.length > 1500 ? `${command.slice(0, 1500)}…` : command,
+			timeout: PERM_TIMEOUT,
+		};
+		let allowed: boolean | undefined;
+		const { instance } = await needInstance();
+		if (instance) {
+			try {
+				const answer = await askNvim(instance, req, PERM_TIMEOUT);
+				allowed = answer.cancelled ? false : answer.confirmed === true;
+			} catch (e) {
+				// 卡片没送达 vs 用户拒绝是两件事：前者继续找别的问法，后者必须拦住
+				const msg = e instanceof Error ? e.message : String(e);
+				if (msg === "cancelled") allowed = false;
+				else console.error(`[nvim-context] permission card failed: ${msg}`);
+			}
+		}
+		if (allowed === undefined) {
+			if (ctx.mode === "tui") {
+				try {
+					allowed = (await ctx.ui.confirm("Allow this command?", command)) === true;
+				} catch {
+					// 连终端确认都弹不出来：fail open，别让确认机制本身成为故障点
+					allowed = true;
+				}
+			} else {
+				allowed = true;
+			}
+		}
+		if (!allowed) {
+			return {
+				block: true,
+				reason:
+					"The user refused this command in their editor. Do not retry it as-is; ask what they want, or propose a safer alternative.",
+			};
+		}
+	});
+
+	const askParams = Type.Object({
+		question: Type.String({ description: "要问用户的问题（一句话，显示为卡片标题）" }),
+		message: Type.Optional(Type.String({ description: "补充说明，可多行（命令内容、涉及的文件等）" })),
+		options: Type.Optional(
+			Type.Array(Type.String(), {
+				description: "候选答案；省略则让用户自由输入。给了选项时用户按 1-9 选，回车提交",
+			}),
+		),
+		timeout_sec: Type.Optional(Type.Number({ description: "等多久（秒，默认 120）；超时就当用户没回答" })),
+	});
+
+	pi.registerTool({
+		name: "nvim_ask",
+		label: "Ask via Neovim",
+		description:
+			"Ask the user a question through a card in their running Neovim instance, and wait for the answer. Use it when a decision belongs to the human: a destructive command, which of two files they meant, an ambiguous requirement. Falls back to the terminal prompt when no Neovim instance is available.",
+		promptSnippet: "Ask the human a question in their Neovim editor and block until they answer",
+		promptGuidelines: [
+			"Prefer nvim_ask over guessing whenever the next step is destructive or ambiguous; do not ask about things you can read from the repository yourself.",
+			"Keep the question to one decision. Put the command or the alternatives in `message`, and the candidate answers in `options`.",
+		],
+		parameters: askParams,
+		async execute(_toolCallId, p, signal, _onUpdate, ctx) {
+			const options = (p.options ?? []).filter((o) => typeof o === "string" && o.trim() !== "");
+			const timeoutMs = Math.max(5, Math.min(3600, p.timeout_sec ?? 120)) * 1000;
+			const method: PromptRequest["method"] = options.length > 0 ? "select" : "input";
+			const req: PromptRequest = {
+				method,
+				title: p.question,
+				message: p.message,
+				options: options.length > 0 ? options : undefined,
+				timeout: timeoutMs,
+			};
+
+			const { instance } = await needInstance();
+			let answer: PromptAnswer | undefined;
+			let via = "nvim";
+			if (instance) {
+				try {
+					answer = await askNvim(instance, req, timeoutMs, signal);
+				} catch (e) {
+					// 卡片没能送达（nvim 退出、socket 失效）才降级；用户主动取消不再打扰
+					const msg = e instanceof Error ? e.message : String(e);
+					if (msg === "cancelled") {
+						return { content: [{ type: "text", text: "用户取消了这次提问。" }], details: { cancelled: true } };
+					}
+					via = `fallback (${msg})`;
+				}
+			} else {
+				via = "terminal";
+			}
+
+			if (!answer) {
+				// 没有 nvim / 卡片失败：退回 pi 自己的终端提示（非交互模式下这个也会失败）
+				try {
+					if (options.length > 0) {
+						const picked = await ctx.ui.select(p.question, options);
+						answer = { value: picked };
+					} else {
+						const typed = await ctx.ui.input(p.question, p.message);
+						answer = { value: typed ?? undefined };
+					}
+				} catch {
+					answer = undefined;
+				}
+			}
+
+			if (!answer || answer.cancelled) {
+				return {
+					content: [{ type: "text", text: `用户没有回答（${via}）。` }],
+					details: { answer: null, via },
+					isError: true,
+				};
+			}
+			const text = answer.confirmed !== undefined ? (answer.confirmed ? "允许" : "拒绝") : (answer.value ?? "");
+			return {
+				content: [{ type: "text", text: `用户回答：${text}` }],
+				details: { answer, via },
+			};
 		},
 	});
 

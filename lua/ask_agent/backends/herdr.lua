@@ -11,6 +11,7 @@
 --   herdr agent list                 -> {"result": {"agents": [...]}}
 --   herdr agent get <name|pane>      -> {"result": {"agent": {...}}}
 --   herdr agent prompt <name> <text> -> submit a prompt (rejects when blocked)
+--   herdr agent send-keys <name> <key>... -> press keys in the pane (answering)
 --   herdr agent attach <name>        -> the viewer (see ask_agent/views/herdr.lua)
 --   herdr agent focus <name>         -> jump out to its pane (see ask_agent/jump.lua)
 --
@@ -259,6 +260,37 @@ function M.send(target, text)
 		return false, err or "herdr agent prompt failed"
 	end
 	-- the state moved (working), so the next probe should not trust the cache
+	M.invalidate()
+	return true
+end
+
+---Answer the dialog herdr is showing in the pane. `send-keys` presses named keys
+---and nothing else, so a real answer has to be one of them: a confirm is y/n, a
+---select is its index, cancelling is esc. Free text is refused instead of being
+---half-typed into an approval prompt.
+function M.respond(target, _, answer)
+	local a = locate(target)
+	local name = (a and a.name) or (target.herdr or {}).agent or target.id
+	if not name then
+		return false, "herdr: no agent name"
+	end
+	local key
+	if answer.cancelled then
+		key = "esc"
+	elseif answer.confirmed ~= nil then
+		key = answer.confirmed and "y" or "n"
+	elseif answer.index then
+		key = tostring(answer.index)
+	elseif answer.value and #answer.value <= 1 then
+		key = answer.value
+	else
+		return false, "herdr can only press keys in a pane, not type text"
+	end
+	local data, err = cli({ "agent", "send-keys", tostring(name), key })
+	if not data then
+		return false, err or "herdr agent send-keys failed"
+	end
+	-- the pane moved, so the next probe should not trust the cache
 	M.invalidate()
 	return true
 end

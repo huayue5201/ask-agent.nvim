@@ -12,6 +12,7 @@ CONTENTS                                              *ask-agent-contents*
   7. Instance names ............................. |ask-agent-aliases|
   8. Layout adapters ............................ |ask-agent-layouts|
   9. RPC bridge ................................. |ask-agent-bridge|
+     The reverse channel ........................ |ask-agent-prompt|
   10. Agent status .............................. |ask-agent-status|
   11. Batch questions ........................... |ask-agent-batch|
   12. Change review ............................. |ask-agent-review|
@@ -573,6 +574,45 @@ clients that only understand MCP get `agents`/`ask`/`task`/`status` as
 tools. Point the client at the script; it finds the nvim instance
 working in the current directory (override with `$ASK_AGENT_SOCK`).
 
+The reverse channel                                   *ask-agent-prompt*
+
+The agent can also ask the user, over the same socket:
+
+>json
+{"action":"prompt","method":"select","title":"Run it?","options":["Allow","Block"],
+ "message":"rm -rf build/","timeout":120000,"key":"pi:4123"}
+<
+
+The request carries an `id` (supplied or generated) and is answered exactly once,
+in `<cache>/ask-agent/answers/<id>.json`; `{"action":"answer","id":..,"value":..}`
+answers it programmatically and `{"action":"pending"}` lists what is waiting.
+
+`require("ask_agent.prompt")` renders the card: `1`-`9` pick, `<CR>` submits the
+line under the cursor, `i` types an answer, `x` cancels (the agent falls back to
+its own prompt), `q` hides the card without answering. `:AskAgentAnswer [text]`
+reopens it or answers directly. A card that is on screen replaces the "is
+waiting for you" notification for that agent.
+
+  idempotent        a retried request returns the current status, not a new card
+  answered once     a second answer is refused instead of delivered twice
+  never late        past the request's `timeout` the card expires and writes
+                    nothing (the agent already used its own default)
+  nothing hanging   VimLeavePre cancels everything still open
+  no steal          a request arriving mid-insert waits for |InsertLeave|
+
+An agent whose dialog lives in its own terminal (`herdr`, `tmux`) has no request
+object to post, so the card is built on Neovim's side instead: `p` in the
+dashboard, or `:AskAgentAnswer` when nothing is pending. The answer is typed into
+the pane (confirm = `y`/`n`, select = its index, text = paste + Enter), never
+written to a file. Backends implement that as `respond(target, id, answer)`;
+without the hook the card refuses to open, since an answer nobody receives is
+worse than no card.
+
+For `pi`, extensions/nvim-context.ts also uses the card as a permission gate: a
+destructive `bash` call (`rm -rf`, `git reset --hard`, `sudo`, `curl ... | sh`,
+`DROP TABLE`, ...) is asked first and blocked on "no". `ASK_AGENT_PERM=off`
+disables the gate; without Neovim, and outside the TUI, it fails open.
+
 ==============================================================================
 10. AGENT STATUS                                            *ask-agent-status*
 
@@ -656,7 +696,7 @@ ask.on("done", function(rec)
   if c and c.plugin == "todo2" then require("todo2").complete(c.key) end
 end)
 ask.wait("pi:91841", "done", 600000, function(rec) ... end)
-ask.statusline(opts)                         -- "⠹2 ⚠1 ?1 ✓3"; empty when no agent
+ask.statusline(opts)                         -- "⠹ 2 ⚠ 1 ? 1 ✓ 3"; empty when no agent
                                              -- is up. { animated = true, idle = false }
 <
 
@@ -664,7 +704,7 @@ ask.statusline(opts)                         -- "⠹2 ⚠1 ?1 ✓3"; empty when 
 
 The statusline chunk is plain text, most urgent first, no highlight groups:
 
-    ⠹2 ⚠1 ?1 ✓3 ✗1 ●2
+    ⠹ 2 ⚠ 1 ? 1 ✓ 3 ✗ 1 ● 2
     │  │  │  │  │  └ idle agents; only when nothing above is happening
     │  │  │  │  └ failed
     │  │  │  └ finished turns you have not acknowledged yet
@@ -679,7 +719,7 @@ when the other segments are empty; `statusline({ idle = false })` hides it,
 `idle = true` keeps it beside the others, `animated = false` shows a static `◐`.
 
 >lua
-  require("ask_agent").statusline()             -- "⠹2 ⚠1 ?1"
+  require("ask_agent").statusline()             -- "⠹ 2 ⚠ 1 ? 1"
   require("ask_agent").statusline({ animated = false })
 <
 

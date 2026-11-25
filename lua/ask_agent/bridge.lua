@@ -22,6 +22,13 @@
 --      | {"action":"result","task_id":..,"text":..,"ts":..}
 --        (answers only land when `setup({ results = true })`; the task id is the
 --        one the backend was sent with, so nothing has to be parsed)
+--      | {"action":"prompt","method":"select|confirm|input|editor","title":..,
+--        "options":[..],"message":..,"timeout":..,"key":..,"id":..}
+--        (the reverse channel: the agent asks, nvim renders a card; the answer
+--        lands in <cache>/ask-agent/answers/<id>.json and, when the backend has
+--        a `respond` hook, is handed to it as well)
+--      | {"action":"answer","id":..,"value":..|"index":..|"confirmed":..|"cancelled":true}
+--      | {"action":"pending"}
 --      | {"action":"status"}
 --      | {"action":"project","root":..,"full":..,"wait_ms":..}
 -- The `project` action is not built in: register a handler with
@@ -433,6 +440,47 @@ local function result(req)
 	return { ok = false, action = "result", error = err }
 end
 
+---The agent asks nvim a question (action: "prompt"). See prompt.lua.
+---@param req table
+---@return table
+local function prompt(req)
+	return require("ask_agent.prompt").request(req)
+end
+
+---Answer a pending request from outside the card (action: "answer").
+---@param req table
+---@return table
+local function answer(req)
+	if type(req.id) ~= "string" or req.id == "" then
+		return { ok = false, action = "answer", error = "answer requires id" }
+	end
+	local ok, err = require("ask_agent.prompt").answer(req.id, req)
+	if not ok then
+		return { ok = false, action = "answer", error = err }
+	end
+	return { ok = true, action = "answer", id = req.id }
+end
+
+---What is still waiting for an answer (action: "pending").
+---@param req table
+---@return table
+local function pending(req)
+	local list, n = require("ask_agent.prompt").pending(req.key)
+	local out = {}
+	for _, e in ipairs(list) do
+		out[#out + 1] = {
+			id = e.id,
+			key = e.key,
+			method = e.method,
+			title = e.title,
+			message = e.message,
+			options = e.options or vim.NIL,
+			created_at = e.created_at,
+		}
+	end
+	return { ok = true, action = "pending", count = n, prompt = out }
+end
+
 local handlers = {
 	task = task,
 	status = function()
@@ -452,6 +500,9 @@ local handlers = {
 		return M.list()
 	end,
 	result = result,
+	prompt = prompt,
+	answer = answer,
+	pending = pending,
 }
 
 ---Register an extra action handler. `fn` receives the request table and must
