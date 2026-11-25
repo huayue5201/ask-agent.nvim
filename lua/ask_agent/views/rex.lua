@@ -48,12 +48,15 @@ registry.register({
 			return nil, "bin/rex-view.py is missing"
 		end
 		local block = target.rex.block
-		local session = target.rex.session
+		-- The registry entry carries the session when pi inherited one; inside an
+		-- embedded or nested editor it usually only has the block, so ask rex which
+		-- session holds that block rather than refusing to show it.
+		local session = target.rex.session or require("ask_agent.layouts.rex").session_of(block)
 		local cmd = { py, helper, "--block", tostring(block) }
 		if session then
 			vim.list_extend(cmd, { "--session", tostring(session) })
 		else
-			return nil, "the rex target has a block but no session"
+			return nil, "cannot tell which rex session holds that block"
 		end
 		if opts and opts.readonly then
 			vim.list_extend(cmd, { "--readonly" })

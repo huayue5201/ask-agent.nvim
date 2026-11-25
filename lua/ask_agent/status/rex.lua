@@ -87,8 +87,10 @@ function M.query(loc, cb)
 	inflight[block] = waiters
 	local bin = require("ask_agent.rex_cli").path() or "rex"
 	local cmd = { bin, "block", "call", "-b", block }
-	if loc.session then
-		vim.list_extend(cmd, { "-s", loc.session })
+	-- `block call` wants a session; a target that only knows its block gets one here
+	local session = loc.session or require("ask_agent.layouts.rex").session_of(block)
+	if session then
+		vim.list_extend(cmd, { "-s", session })
 	end
 	cmd[#cmd + 1] = "program_status"
 	pcall(vim.system, cmd, { text = true }, function(res)

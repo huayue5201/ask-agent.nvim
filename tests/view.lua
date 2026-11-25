@@ -338,8 +338,24 @@ assert(
 	"size query carries the session: " .. vim.inspect(size_cmd)
 )
 assert(sized.width == 120 and sized.height == 40, "the float follows the block grid: " .. vim.inspect(sized))
+-- a target that only knows its block (a pi registry entry written in an embedded
+-- editor) asks rex which session holds it instead of being refused
+local layouts_rex = require("ask_agent.layouts.rex")
+local real_session_of = layouts_rex.session_of
+layouts_rex.session_of = function(block)
+	return block == "b" and "s:resolved" or nil
+end
+local resolved = rex_provider.cmd({ rex = { block = "b" } }, {})
+layouts_rex.session_of = function()
+	return nil
+end
 local rok, rerr = rex_provider.cmd({ rex = { block = "b" } }, {})
-assert(not rok and rerr:match("no session"), "rex needs a session: " .. tostring(rerr))
+layouts_rex.session_of = real_session_of
+assert(
+	resolved and vim.tbl_contains(resolved.cmd, "s:resolved"),
+	"a block-only target resolves its session: " .. vim.inspect(resolved and resolved.cmd)
+)
+assert(not rok and rerr:match("cannot tell which rex session"), "rex needs a session: " .. tostring(rerr))
 
 assert(view.describe():match("rex"), "describe lists providers: " .. view.describe())
 

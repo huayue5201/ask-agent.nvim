@@ -187,7 +187,8 @@ M.register({
 		return type(target.rex) == "table" and target.rex.block ~= nil
 	end,
 	focus = function(target)
-		local session, block = target.rex.session, target.rex.block
+		local block = target.rex.block
+		local session = target.rex.session or require("ask_agent.layouts.rex").session_of(block)
 		local window = block_window(block, session)
 		local cmds = {}
 		if window then

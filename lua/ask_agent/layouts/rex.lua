@@ -25,26 +25,26 @@ local function env(name)
 	return v
 end
 
----The rex session this nvim lives in.
+---The rex session that holds a block.
 --
 -- `$REX_SESSION` is set when rex starts the shell itself. An embedded editor (a client
 -- starting `nvim --embed` in a block) or a nested nvim often inherits only
 -- `$REX_BLOCK`, and without a session the map has nothing to draw — it silently fell
--- back to the list. The block knows its session, so ask it (once per block).
----@type { block: string, session: string }|nil
-local resolved_session
+-- back to the list. The block knows its session, so ask it (once per block). Agent
+-- targets hand us the same pair from their registry entry, with the session often
+-- absent for the same reason.
+---@type table<string, string>
+local block_sessions = {}
 
-function M.session()
-	local direct = env("REX_SESSION")
-	if direct then
-		return direct
-	end
-	local block = env("REX_BLOCK")
-	if not block then
+---@param block string|nil
+---@return string|nil
+function M.session_of(block)
+	if type(block) ~= "string" or block == "" then
 		return nil
 	end
-	if resolved_session and resolved_session.block == block then
-		return resolved_session.session
+	local hit = block_sessions[block]
+	if hit then
+		return hit
 	end
 	local cli = require("ask_agent.rex_cli").path()
 	if not cli then
@@ -61,8 +61,14 @@ function M.session()
 	if type(id) ~= "string" or id == "" then
 		return nil
 	end
-	resolved_session = { block = block, session = id }
+	block_sessions[block] = id
 	return id
+end
+
+---The rex session this nvim lives in.
+---@return string|nil
+function M.session()
+	return env("REX_SESSION") or M.session_of(env("REX_BLOCK"))
 end
 
 function M.block()

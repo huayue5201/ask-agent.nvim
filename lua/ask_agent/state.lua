@@ -714,8 +714,11 @@ function poll()
 				-- rex reports the real state for agents that speak OSC 7501; apply it when it arrives
 				if t.rex and not rec.rex_pending then
 					rec.rex_pending = true
-					if t.rex.session then
-						sessions[t.rex.session] = true
+					-- the registry entry may only know the block; resolve its session so the
+					-- event watch (OSC 7501) and the query below both have one
+					local session = t.rex.session or require("ask_agent.layouts.rex").session_of(t.rex.block)
+					if session then
+						sessions[session] = true
 					end
 					rex.query(t.rex, function(value)
 						rec.rex_pending = nil
