@@ -1523,6 +1523,36 @@ default). `:AskAgentSnapshot` brackets an interval by hand (start, then
 `:AskAgentDiff <id>` reviews any stored turn, and `:AskAgentDiff` with no argument
 reviews the newest one. `ask.turns()` lists what is available.
 
+### While it is still working
+
+The review above is retrospective. The same two trees answer the other question — "what
+is it doing right now" — while the turn is open: `changes.lua` re-snapshots the
+worktree every few seconds, diffs it against the turn's start tree, and puts the answer
+where you already look.
+
+- the agent's dashboard row carries `3f +124 −31` (files, lines added, lines removed);
+- open buffers get one sign per hunk, placed from `git diff -U0` — a 400-line rewrite is
+  four marks, not 400;
+- `require("ask_agent.changes").statusline()` is a plain string for your statusline.
+
+Sweeps run on the libuv loop, one at a time, never with `:wait()`; a sweep that finishes
+after a newer one started is dropped, so the view can never go backwards. A buffer with
+unsaved changes gets **no** signs at all — its line numbers no longer match the
+worktree, and a wrong mark is worse than a missing one (the numbers on the row stay
+correct). Signs come back on `:write`, and on opening a file the next sweep has not
+reached yet.
+
+```lua
+require("ask_agent").setup({
+  changes = { interval = 3000, signs = true, sign_limit = 300 }, -- or changes = false
+})
+```
+
+`:AskAgentChanges [on|off|refresh]` toggles the signs or sweeps immediately. Nothing is
+written, staged, or committed; the baseline is the turn boundary `:AskAgentDiff` will
+show afterwards, so the row and the review can never disagree.
+
+
 ## Question history and prompts
 
 Both features share one rule: the question the agent sees is `text + anchor`, so both

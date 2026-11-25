@@ -11,9 +11,11 @@
 -- sets GIT_INDEX_FILE and runs `git add -A` + `git write-tree` against the copy.
 -- Nothing is written to refs, nothing is staged, `git status` stays as it was.
 --
--- All calls are synchronous (vim.system): a snapshot costs about one `git status`,
--- a few milliseconds to a few hundred on a big repository. Callers must never let a
--- failure escape: outside a repository every function returns nil + reason.
+-- Most calls are synchronous (vim.system): a snapshot costs about one `git status`,
+-- a few milliseconds to a few hundred on a big repository. The `*_async` variants
+-- exist for the live view, which sweeps a worktree every few seconds and must not
+-- block the editor while it does. Callers must never let a failure escape: outside a
+-- repository every function returns nil + reason.
 
 local M = {}
 
@@ -33,6 +35,45 @@ function M.git(dir, args, opts)
 		return false, res.stdout or "", (res.stderr ~= "" and res.stderr) or ("git exited with " .. tostring(res.code))
 	end
 	return true, res.stdout or "", nil
+end
+
+---Same as M.git, without blocking the editor: `cb(ok, out, err)` is called once, from
+---the main loop. Returns the handle (M.git_async's caller must not wait on it).
+---@param dir string
+---@param args string[]
+---@param opts { env?: table<string,string>, cwd?: string }|nil
+---@param cb fun(ok: boolean, out: string, err: string|nil)
+---@return vim.SystemObj|nil
+function M.git_async(dir, args, opts, cb)
+	opts = opts or {}
+	local cmd = { "git", "--no-optional-locks", "--no-pager", "-C", opts.cwd or dir }
+	vim.list_extend(cmd, args)
+	local finished = false
+	local function finish(ok, out, err)
+		if finished then
+			return
+		end
+		finished = true
+		vim.schedule(function()
+			cb(ok, out, err)
+		end)
+	end
+	local ok, handle = pcall(vim.system, cmd, { text = true, env = opts.env }, function(res)
+		if res.code ~= 0 then
+			finish(
+				false,
+				res.stdout or "",
+				(res.stderr ~= "" and res.stderr) or ("git exited with " .. tostring(res.code))
+			)
+		else
+			finish(true, res.stdout or "", nil)
+		end
+	end)
+	if not ok then
+		finish(false, "", tostring(handle))
+		return nil
+	end
+	return handle
 end
 
 ---The worktree root of `dir`, or nil when it is not inside a repository.
@@ -100,6 +141,46 @@ function M.snapshot(dir)
 		return nil, write_err
 	end
 	return vim.trim(tree)
+end
+
+---Snapshot the worktree without blocking: same result as M.snapshot, three git calls
+---deep. Used by the live view, which runs it every few seconds while an agent works.
+---@param dir string|nil
+---@param cb fun(tree: string|nil, err: string|nil)
+function M.snapshot_async(dir, cb)
+	local root = M.root(dir)
+	if not root then
+		return vim.schedule(function()
+			cb(nil, "not a git repository")
+		end)
+	end
+	M.git_async(root, { "rev-parse", "--absolute-git-dir" }, nil, function(ok, gitdir, err)
+		if not ok then
+			return cb(nil, err)
+		end
+		local index = vim.fs.joinpath(vim.trim(gitdir), "index")
+		local tmp = vim.fn.tempname()
+		if vim.uv.fs_stat(index) then
+			local copied = vim.uv.fs_copyfile(index, tmp)
+			if not copied then
+				tmp = vim.fn.tempname()
+			end
+		end
+		local env = { GIT_INDEX_FILE = tmp }
+		M.git_async(root, { "add", "-A" }, { env = env }, function(added, _, add_err)
+			if not added then
+				os.remove(tmp)
+				return cb(nil, add_err)
+			end
+			M.git_async(root, { "write-tree" }, { env = env }, function(written, tree, write_err)
+				os.remove(tmp)
+				if not written then
+					return cb(nil, write_err)
+				end
+				cb(vim.trim(tree))
+			end)
+		end)
+	end)
 end
 
 ---Changed files between two trees (or a tree and "now" when `to` is nil, which cannot

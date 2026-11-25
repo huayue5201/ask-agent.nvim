@@ -30,6 +30,7 @@ local jump = require("ask_agent.jump")
 local ui = require("ask_agent.ui")
 local icons = require("ask_agent.icons")
 local context = require("ask_agent.context")
+local changes = require("ask_agent.changes")
 
 local M = {}
 
@@ -281,6 +282,13 @@ local function agent_line(rec, L, now, n)
 		r.add(" " .. pad(fit(agent_state_text(rec), L.state_w), L.state_w), "Comment")
 	end
 	local right = age(now - (rec.since or now))
+	-- What it has changed so far this turn (changes.lua): the answer to "what is it
+	-- doing" without leaving the editor. Only present while it is being followed.
+	-- ...but only when there is room: on a narrow sidebar the name is more important
+	local live = L.width >= 40 and changes.text(rec.key) or ""
+	if live ~= "" then
+		right = live .. "  " .. right
+	end
 	if L.backend then
 		right = rec.backend .. "  " .. right
 	end
@@ -1305,5 +1313,8 @@ end
 
 state.on("update", render)
 queue.on_change(render)
+-- A live sweep lands every few seconds while an agent works; the rows carry its
+-- numbers, so redraw as soon as one lands rather than on the next state poll.
+changes.on("update", render)
 
 return M

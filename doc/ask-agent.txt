@@ -1040,6 +1040,32 @@ by default). Use |:AskAgentSnapshot| to bracket work that never passed through
 the plugin, `:AskAgentDiff <id>` to review a stored turn, and `ask.turns()` to
 list them.
 
+                                                    *ask-agent-changes*
+While the turn is still open the same two trees answer the other question: what
+is it doing right now. Every few seconds the worktree is snapshotted again and
+diffed against the turn's start tree.
+
+  dashboard row    `3f +124 -31` (files, added, removed)
+  open buffers     one sign per hunk, from `git diff -U0`
+  statusline       require("ask_agent.changes").statusline()
+
+Sweeps run on the libuv loop, one at a time, never with `:wait()`; a sweep that
+finishes after a newer one started is dropped, so the numbers never go
+backwards. A buffer with unsaved changes gets no signs at all — its lines no
+longer match the worktree — and they come back on `:write` or on |BufReadPost|.
+
+  >lua
+  require("ask_agent").setup({
+    changes = { interval = 3000, signs = true, sign_limit = 300 },
+  })
+  <
+`changes = false` disables it. |:AskAgentChanges| takes `on`, `off` (signs only)
+or `refresh`.
+
+                                                         *:AskAgentChanges*
+:AskAgentChanges [on|off|refresh]
+    Toggle the hunk signs, or sweep every followed agent immediately.
+
 13. HISTORY AND PROMPTS                                  *ask-agent-history*
 
 Both features assemble the same payload the agent always receives — text plus

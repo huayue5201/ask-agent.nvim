@@ -891,7 +891,10 @@ function M.send(text, opts)
 			local ok, err = deliver_text(target, text, opts)
 			local m = mod_of(target)
 			if not ok then
-				notify.notify(("[%s] %s"):format(m and (m.label or m.id) or "agent", tostring(err)), vim.log.levels.WARN)
+				notify.notify(
+					("[%s] %s"):format(m and (m.label or m.id) or "agent", tostring(err)),
+					vim.log.levels.WARN
+				)
 			end
 			if opts.on_sent then
 				opts.on_sent(ok, err)
@@ -1138,7 +1141,10 @@ function M.ask(opts)
 				local text = message.render(anchor, prompt)
 				local ok, send_err = deliver_text(target, text, { anchor = anchor })
 				if not ok then
-					notify.notify(("[%s] %s"):format(mod and (mod.label or mod.id) or "agent", send_err), vim.log.levels.WARN)
+					notify.notify(
+						("[%s] %s"):format(mod and (mod.label or mod.id) or "agent", send_err),
+						vim.log.levels.WARN
+					)
 					return
 				end
 				local where = target.cwd and vim.fn.fnamemodify(target.cwd, ":~") or "?"
@@ -1461,7 +1467,7 @@ end
 --- keymaps belong to the user's config (see README "Usage").
 --- `opts.layout` picks a layout adapter (default: first usable one, see ask_agent.layouts).
 --- `opts.bridge` is forwarded to ask_agent.bridge (unless false), and `opts.aliases` to ask_agent.aliases when present.
----@param opts { default?: string, extra?: table[], matching?: string, picker?: string, show_stale?: boolean, layout?: string, icons?: table, icon_colors?: table, aliases?: table, map?: table, bridge?: table|false, spinner?: string[], tick?: integer, state_interval?: integer, state_notify?: boolean, notify?: table, notify_gap?: integer, notify_style?: boolean, notify_sound?: boolean, notify_sound_cmd?: string|string[], notify_belloff?: boolean, notify_popup?: boolean, notify_popup_ms?: integer, persist?: boolean|{ path?: string, enabled?: boolean }, tree_lines?: boolean, running_line?: string, task_limit?: integer, groups?: boolean, rail?: boolean, hl?: table, keys?: table, context_lines?: integer, max_selection?: integer, max_selection_bytes?: integer, project?: table, task_ttl?: integer, results?: boolean, snapshots?: table|false, history?: table, prompts?: table, review?: table, view?: table }|nil
+---@param opts { default?: string, extra?: table[], matching?: string, picker?: string, show_stale?: boolean, layout?: string, icons?: table, icon_colors?: table, aliases?: table, map?: table, bridge?: table|false, spinner?: string[], tick?: integer, state_interval?: integer, state_notify?: boolean, notify?: table, notify_gap?: integer, notify_style?: boolean, notify_sound?: boolean, notify_sound_cmd?: string|string[], notify_belloff?: boolean, notify_popup?: boolean, notify_popup_ms?: integer, persist?: boolean|{ path?: string, enabled?: boolean }, tree_lines?: boolean, running_line?: string, task_limit?: integer, groups?: boolean, rail?: boolean, hl?: table, keys?: table, context_lines?: integer, max_selection?: integer, max_selection_bytes?: integer, project?: table, task_ttl?: integer, results?: boolean, snapshots?: table|false, changes?: table|false, history?: table, prompts?: table, review?: table, view?: table }|nil
 function M.setup(opts)
 	opts = opts or {}
 	matching = opts.matching or "exact"
@@ -1543,6 +1549,16 @@ function M.setup(opts)
 	else
 		snap.setup(type(opts.snapshots) == "table" and opts.snapshots or nil)
 		snap.attach(state)
+	end
+	-- Live changes (what is it changing right now): async sweeps of the worktree while
+	-- an agent works, shown on its dashboard row and as hunk signs in open buffers.
+	-- `changes = false` disables both; a table configures interval/signs/sign_limit.
+	local changes = require("ask_agent.changes")
+	if opts.changes == false then
+		changes.enabled = false
+	else
+		changes.setup(type(opts.changes) == "table" and opts.changes or nil)
+		changes.attach(state)
 	end
 	-- Question history (searchable, re-askable) and the prompt library: both are
 	-- side channels that never touch the send path's contract.
