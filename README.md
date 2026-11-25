@@ -1383,7 +1383,11 @@ whose shell outlives the agent (`Ctrl-C` in the float) counts as gone too.
 The float is clipped, never wrapped, when the agent's terminal is larger than
 the screen: the top of a taller grid is cropped and long lines are cut at the
 right, so no agent line can reflow inside the float. The footer reports the
-crop.
+crop. The rex mirror mostly avoids it: it reads the grid and its owner from
+`com.superlogical.terminal.size`, and while no client owns the block it resizes
+the block to the float instead of cropping (`g:ask_agent_rex_fit = false` leaves
+the grid alone). An owned block keeps the owner's size — that is the Rex window
+somebody is looking at — and the mirror crops.
 
 `rex` is invoked through a resolved path, not the bare name: its CLI ships inside
 the app bundle and is on `$PATH` only in a shell Rex itself started, so a Neovim
@@ -1406,7 +1410,10 @@ Rex has no attach at all, so that viewer is a mirror: `bin/rex-view.py` asks rex
 for the block's screen (the visible rows only, not scrollback) as VT text,
 repaints whole frames, and forwards what you type with
 `com.superlogical.terminal.write`. Frames rather than a spliced byte stream, so
-the picture stays right even if the float and the block disagree about size.
+the picture stays right even if the float and the block disagree about size. The
+grid comes from `com.superlogical.terminal.size` and the program from `.process`,
+both methods on the block and both asked for over the same control connection as
+the frames — the helper spawns no `rex` process of its own.
 Repaints are driven by the block's data connection (`rex.data.terminal.v1`): new
 output paints immediately (at most every 20 ms), an idle block costs nothing, and
 a keypress echoes in ~25 ms instead of waiting for a poll tick. The helper still

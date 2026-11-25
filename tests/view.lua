@@ -292,7 +292,15 @@ local rspec = rex_provider.cmd({ rex = { block = "b", session = "s" } }, {})
 assert(rspec and rspec.cmd[#rspec.cmd] == "s", "rex argv carries the session: " .. vim.inspect(rspec and rspec.cmd))
 local rro = rex_provider.cmd({ rex = { block = "b", session = "s" } }, { readonly = true })
 assert(rro and rro.cmd[#rro.cmd] == "--readonly", "readonly reaches the helper")
--- the helper shells out to rex itself, so the resolved binary travels with it
+-- the mirror fits the block's grid to the float unless told not to
+local fitcmd = rex_provider.cmd({ rex = { block = "b", session = "s" } }, {})
+assert(not vim.tbl_contains(fitcmd.cmd, "--no-fit"), "the mirror fits the grid by default")
+vim.g.ask_agent_rex_fit = false
+local nofit = rex_provider.cmd({ rex = { block = "b", session = "s" } }, {})
+vim.g.ask_agent_rex_fit = nil
+assert(vim.tbl_contains(nofit.cmd, "--no-fit"), "g:ask_agent_rex_fit = false reaches the helper")
+-- the helper finds the server socket through rex, so the resolved binary travels
+-- with it
 assert(rspec.env and rspec.env.REX_BIN, "the helper is told which rex to use")
 
 -- the size lookup must carry the session: without it `block call` cannot resolve

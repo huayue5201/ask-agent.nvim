@@ -930,6 +930,13 @@ right, and the footer says so. A float never takes more than 85% of the editor's
 width and 75% of its height even when the agent's grid is bigger (`view.width` /
 `view.height`; 1 fills the screen).
 
+The rex mirror mostly avoids that crop: it reads the grid and the client that
+owns it from `com.superlogical.terminal.size`, and while nobody owns the block
+it resizes the block to the float (`terminal.resize` applies at once when the
+caller owns the block or no client does). An owned block keeps the owner's size
+— the Rex window somebody is looking at — and the mirror crops. Set
+`g:ask_agent_rex_fit = false` to leave the grid alone entirely.
+
 tmux is attached with `-f ignore-size` and the float is sized to the session's
 grid (window rows plus the status line), so viewing never reflows the panes
 somebody else is looking at. A viewer is a second client, not a mirror: a
@@ -940,7 +947,10 @@ Rex has no attach, so that viewer mirrors instead: `bin/rex-view.py` asks rex fo
 the block's screen (visible rows only, not scrollback) as VT text, repaints whole
 frames and forwards typed keys with `com.superlogical.terminal.write`. Whole
 frames keep the picture correct even when the float and the block disagree about
-size. Repaints are driven by the block's data connection
+size. The grid is read from `com.superlogical.terminal.size` and the program from
+`.process`: both are methods on the block, asked for over the same control
+connection as the frames, so the helper spawns no `rex` process of its own.
+Repaints are driven by the block's data connection
 (`rex.data.terminal.v1`): new output paints immediately (at most every 20 ms), an
 idle block costs nothing and a keypress echoes in about 25 ms. A once-a-second
 repaint remains as a safety net. The helper polls the block's process once a

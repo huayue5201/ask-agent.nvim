@@ -15,6 +15,11 @@ stream drives the repaint (it is a dirty flag), the screen comes from
 `terminal.format`, and only the lines that actually changed are rewritten — a
 full clear/redraw every 20ms flashed and cost the whole screen per frame.
 
+`terminal.size` reports that grid together with the client whose size it follows,
+which is what lets the mirror take the viewer's size instead of cropping: with no
+owner, `terminal.resize` applies immediately, so the mirror can fit; with an owner
+(the native window, mid-drag) it leaves the grid alone and crops.
+
 Frames are driven by the block's data connection (`rex.data.terminal.v1`), not by
 a timer: when output arrives the mirror repaints right away (at most once every
 MIN_FRAME_GAP), and an idle block costs nothing. A slow heartbeat still repaints
@@ -47,6 +52,9 @@ import urllib.parse
 # The rex CLI: REX_BIN wins (the plugin resolves it — the app bundle's CLI is not
 # on $PATH for a Neovim started outside Rex), then whatever $PATH offers.
 REX = os.environ.get("REX_BIN") or "rex"
+
+# A grid smaller than this is not worth resizing the block to.
+MIN_GRID = (10, 3)
 
 # Frames are painted at most this often, and at least this often when idle.
 MIN_FRAME_GAP = 0.02
@@ -248,6 +256,7 @@ def main():
     ap.add_argument("--session", required=True)
     ap.add_argument("--block", required=True)
     ap.add_argument("--readonly", action="store_true")
+    ap.add_argument("--no-fit", action="store_true", help="never resize the block to the viewer's grid")
     ap.add_argument("--interval", type=float, default=0.08)
     args = ap.parse_args()
 
@@ -295,42 +304,27 @@ def main():
 
     block_args = {"session_id": args.session, "block_id": args.block}
 
-    def cli_json(method):
-        """`rex block call ... <method>` as JSON.
-
-        Grid size and process state are not methods on the block socket (the
-        socket exposes format/resize/process... but not `size`), while the CLI
-        routes `size` to the block's layout record. Going through the CLI keeps
-        the helper from hardcoding a server-internal route; it runs once a second,
-        so the cost is a few milliseconds.
-        """
-        try:
-            res = subprocess.run(
-                [REX, "block", "call", "-b", args.block, "-s", args.session, method],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                timeout=5,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return None, str(exc)
-        if res.returncode != 0:
-            return None, (res.stderr or b"").decode("utf-8", "replace").strip() or "call failed"
-        try:
-            return json.loads(res.stdout or b"{}"), None
-        except json.JSONDecodeError:
-            return None, "bad json"
+    def block_call(method, extra=None):
+        """A `com.superlogical.terminal.*` method, over the control connection."""
+        return call(method, dict(block_args, args=extra or {}))
 
     def block_size():
-        payload, berr = cli_json("size")
+        """The block's grid, and the client whose size the grid follows.
+
+        `terminal.size` is a method on the block itself, so this needs no
+        subprocess. The owner is what decides whether the mirror may pick the
+        size: see fit_grid().
+        """
+        payload, berr = block_call("com.superlogical.terminal.size")
         if berr or not payload:
             return None, berr or "no answer"
         cols = payload.get("columns")
         rows = payload.get("rows")
         if not isinstance(cols, int) or not isinstance(rows, int):
             return None, "bad size"
-        return (cols, rows), None
+        return (cols, rows), (payload.get("owner") or None)
 
-    size, _ = block_size()
+    size, _owner = block_size()
     if size:
         block_cols, block_rows = size
     else:
@@ -343,6 +337,32 @@ def main():
             return ts.columns, ts.lines
         except OSError:
             return block_cols, block_rows
+
+    def fit_grid():
+        """Give the block the viewer's grid, when nobody else relies on it.
+
+        `terminal.resize` applies at once when the caller owns the block or no
+        client does; otherwise it is only remembered until the caller becomes the
+        owner. With no owner there is no native window depending on the current
+        grid, so the mirror can match the float and stop cropping. An owned block
+        keeps its owner's size and the mirror crops instead — resizing then would
+        fight the window the user is looking at.
+        """
+        nonlocal block_cols, block_rows
+        cols, rows = tty_size()
+        if (cols, rows) == (block_cols, block_rows):
+            return
+        if block_cols <= cols and block_rows <= rows:
+            return  # the whole grid already fits: no reason to change it
+        if cols < MIN_GRID[0] or rows < MIN_GRID[1]:
+            return
+        size_now, owner = block_size()
+        if owner or not size_now:
+            return
+        _, ferr = block_call("com.superlogical.terminal.resize", {"columns": cols, "rows": rows})
+        if ferr:
+            return
+        block_cols, block_rows = cols, rows
 
     def write(data):
         if not data:
@@ -441,7 +461,7 @@ def main():
     def gone():
         """Why the viewer should close, or None. Keeps a dead block from hanging."""
         nonlocal initial_fg
-        payload, perr = cli_json("process")
+        payload, perr = block_call("com.superlogical.terminal.process")
         if perr:
             return "the block is gone"
         payload = payload or {}
@@ -458,11 +478,12 @@ def main():
             # sit there showing a prompt nobody asked for. This is exactly what
             # `Ctrl-C` in the viewer does, so close the viewer with it.
             return "the agent exited — the block is back to a shell"
-        payload, perr = cli_json("size")
-        if perr:
+        if block_size()[0] is None:
             return "the block is gone"
         return None
 
+    if not args.no_fit:
+        fit_grid()
     paint()
 
     initial_fg = None  # foreground command when the viewer opened
@@ -529,9 +550,11 @@ def main():
                 if reason:
                     farewell(reason)
                     break
-                fresh, _ = block_size()
+                fresh, _owner = block_size()
                 if fresh:
                     block_cols, block_rows = fresh
+                if not args.no_fit:
+                    fit_grid()
                 next_alive = time.monotonic() + ALIVE_EVERY
     finally:
         if interactive:

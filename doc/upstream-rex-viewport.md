@@ -1,7 +1,9 @@
 # Upstream: multi-client viewing gaps in Rex
 
 Draft of a report for the Rex authors (no `rex feedback` command exists). Versions at
-the time of writing: `rex 0.0.1793645657-gd018d2`, `api revision 10`.
+the time of writing: `rex 0.0.1793645657-gd018d2`, `api revision 10`. Re-checked
+against `rex 0.1.0-preview.23` (commit `c67cc2d`, 2026-11-23): see the status section
+at the end, which is what is left to report.
 
 **Title:** Multi-client viewing: no viewport, no writable stream, no input arbitration
 
@@ -19,19 +21,20 @@ the shape of the stream.
 ## 1. A non-owner client can't declare a size, or learn that it is clipped
 
 `terminal.resize` "applies at once if the caller owns the block or no client does, and
-otherwise when the caller becomes the owner". So there is no way for a second viewer to
-express "I'm 200x60, I'd show all of it if you'd let me" without taking ownership away
-from the client the user is actually looking at — and no way to learn that it's
-currently showing a crop.
+otherwise when the caller becomes the owner". So taking a size means taking ownership
+away from the client the user is actually looking at.
 
-Suggested: a per-connection `com.superlogical.terminal.viewport {columns, rows,
-cell_width_px?, cell_height_px?}` that never changes ownership. The server keeps the
-grid with the owner and answers with the verdict (`grid: {columns, rows}`, `viewport:
-{columns, rows}`, `clipped: bool`). Symmetrically, expose that state (e.g.
-`terminal.info` or fields on `format`/the data stream) so a viewer can label itself
-"clipped 200x60 → 120x40" instead of silently cutting. The server has all the facts —
-attached clients, owners, viewports — and is the only party that can arbitrate without
-thrash (two clients resizing each other is a repaint loop).
+What the API does give now is `com.superlogical.terminal.size`: the live grid, the
+client that owns it, and `desired` — "the last size each client requested, the owner's
+included, newest first". That is enough for a second viewer to announce itself and to
+work out that it is showing a crop, so the original ask (a `viewport` method that never
+changes ownership, plus a `clipped` verdict) is down to one flag: a viewer still has to
+find its own `client_id` in `desired` and compare it with `columns`/`rows` by hand.
+
+Suggested: add `clipped: bool` to `size`, computed server-side from the caller's own
+`desired` row, or the `viewport` / `grid` pair as originally described. The server has
+all the facts — attached clients, owners, viewports — and is the only party that can
+arbitrate without thrash (two clients resizing each other is a repaint loop).
 
 ## 2. The data stream can't be consumed by a third-party terminal
 
@@ -72,3 +75,32 @@ Ranges (`first_line`/`limit`) or a scrollback seq would make this usable.
 
 Happy to test any of these against the plugin — it's a real second consumer, which is
 probably useful for you.
+
+## Status after checking 0.1.0-preview.23
+
+Checked 2026-11-26 against `rex 0.1.0-preview.23`, commit `c67cc2d`, api revision 10.
+Methods and events read with `rex api list` / `rex api describe` and exercised against a
+throwaway session.
+
+1. **Partly fixed.** `size` now returns `{columns, rows, cell_width_px,
+   cell_height_px, owner, desired[]}`; ownership is explicit (`session.own_block` /
+   `session.disown_block`, `client.list`, `client.inspect`) and `size_changed` reports
+   changes. `resize` still has the old contract, so nothing here changes ownership for
+   you. Still open: no `clipped` flag and no `viewport` method — a viewer correlates its
+   own `desired` entry with the live grid itself. Measured: with `owner: null`, a
+   `resize` from another client applies at once and is recorded in `desired`; with an
+   owner attached, the grid stayed at the owner's size while a 60x20 viewer ran.
+2. **Not fixed.** The only subprotocols are `rex.data.terminal.v1` (binary Ghostty
+   snapshot) and `rex.data.bytes.v1`, which belongs to `upload_begin` / `download_begin`
+   file transfer, not terminal output. `format` has no `since`; `max_bytes` and
+   `blob_read(offset, max_bytes)` still chunk by bytes. So a third-party frontend still
+   cannot consume the stream.
+3. **Not fixed.** `write` is unchanged and still has no lease, no owner gate and no
+   event for input from another client.
+4. **Not fixed.** `format` has no `first_line` / `limit`; `blob_read` addresses bytes
+   only.
+
+What the plugin does with what exists: the mirror reads `size`, and while `owner` is
+null it resizes the block to the float instead of cropping (nothing else is relying on
+that grid); an owned block keeps its owner's size and the mirror crops. `size` and
+`process` are called as methods on the same control connection — no `rex` subprocess.

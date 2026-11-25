@@ -58,7 +58,15 @@ registry.register({
 		if opts and opts.readonly then
 			vim.list_extend(cmd, { "--readonly" })
 		end
-		-- the helper shells out to rex on its own: hand it the resolved binary
+		-- The mirror fits the block's grid to the float by itself, but only while no
+		-- client owns the block (see fit_grid in the helper): cropping what the agent
+		-- prints is worse than a grid the size of the float. Opt out with
+		-- g:ask_agent_rex_fit = false to leave the block's grid untouched.
+		if vim.g.ask_agent_rex_fit == false then
+			vim.list_extend(cmd, { "--no-fit" })
+		end
+		-- the helper finds the server socket through rex on its own: hand it the
+		-- resolved binary
 		local spec = {
 			cmd = cmd,
 			env = { REX_BIN = bin },
