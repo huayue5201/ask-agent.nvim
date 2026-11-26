@@ -55,6 +55,46 @@ assert(layout.session_of("block:9") == "session:9", "and the answer is cached")
 assert(#asked == 1, "one inspect per block, got: " .. vim.inspect(asked))
 assert(layout.session_of(nil) == nil, "no block, no session")
 vim.system = real_system
+
+-- `by_pid`: a target that never registered its block (a pi older than the `rex` field)
+-- is still placed, because rex reports each block's foreground process and ancestors.
+vim.env.REX_SESSION = "session:x"
+vim.system = function(cmd)
+	local line = table.concat(cmd, " ")
+	local out
+	if line:match("session inspect") then
+		out = {
+			windows = {
+				{
+					window_id = "w1",
+					layers = { { kind = "tiled", layout = { block_id = "block:a", rect = { 0, 0, 1, 1 } } } },
+				},
+				{
+					window_id = "w2",
+					layers = { { kind = "tiled", layout = { block_id = "block:b", rect = { 0, 0, 1, 1 } } } },
+				},
+			},
+		}
+	elseif line:match("%-b block:a ") then
+		out = { foreground = { pid = 10 }, ancestors = { { pid = 5 } } }
+	elseif line:match("%-b block:b ") then
+		out = { child = { pid = 20 } }
+	end
+	return {
+		wait = function()
+			return { code = out and 0 or 1, stdout = out and vim.json.encode(out) or "" }
+		end,
+	}
+end
+cli.path = function()
+	return "rex"
+end
+assert(layout.by_pid(20) == "block:b", "a foreground pid finds its pane")
+assert(layout.by_pid(10) == "block:a", "so does the block's own foreground")
+assert(layout.by_pid(5) == "block:a", "and an ancestor (the shell holding a TUI)")
+assert(layout.by_pid(99) == nil, "an unknown pid stays unplaced")
+assert(layout.by_pid(nil) == nil, "no pid, no pane")
+vim.system = real_system
 cli.path = path
 vim.env.REX_SESSION, vim.env.REX_BLOCK = saved_session, saved_block
 

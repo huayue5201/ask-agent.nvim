@@ -564,6 +564,15 @@ local function map_select(restrict, cands, note_avoid, cb, switch)
 	for i, c in ipairs(cands) do
 		-- The map cannot grey a cell out, so exited instances are list-only.
 		local pane_id = (not c.stale) and layout.match(c.target) or nil
+		-- An agent that never registered its block (started before the registry carried
+		-- one, or outside the environment that sets `$REX_BLOCK`) is still findable by
+		-- pid: the layout knows which pane runs which processes.
+		if not pane_id and not c.stale and type(layout.by_pid) == "function" then
+			local ok, found = pcall(layout.by_pid, c.target.pid, data)
+			if ok and found then
+				pane_id = found
+			end
+		end
 		-- A candidate without a pane (a desktop app, an agent in another session of another
 		-- host) still gets a letter: it goes on the rail below the canvas instead of vanishing.
 		local on_rail = (not c.stale) and pane_id == nil
@@ -607,13 +616,28 @@ local function map_select(restrict, cands, note_avoid, cb, switch)
 		return false
 	end
 
+	-- The tab to open on: the window nvim itself lives in, unless nothing is drawn
+	-- there — then the first window that has a candidate, so the map never opens on an
+	-- empty canvas while the agent it was opened for sits in another tab.
+	local active = window.window_id
+	local own_drawn, first_drawn = false, nil
+	for _, item in ipairs(items) do
+		local wi = item.pane_id and pane_win[item.pane_id]
+		local id = wi and windows[wi] and windows[wi].id
+		if id then
+			first_drawn = first_drawn or id
+			own_drawn = own_drawn or id == active
+		end
+	end
+	if not own_drawn and first_drawn then
+		active = first_drawn
+	end
 	map.select({
 		tick = animate and tick or nil,
 		windows = windows,
 		items = items,
 		rail = rail,
-		-- The tab to open on: the window nvim itself lives in
-		active = window.window_id,
+		active = active,
 		cursor_pane = layout.cursor and layout.cursor() or nil,
 		on_choose = function(item)
 			if not item then

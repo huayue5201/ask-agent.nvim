@@ -182,6 +182,87 @@ function M.match(t)
 	return type(loc) == "table" and loc.block or nil
 end
 
+-- Pids a block's terminal runs, cached briefly: `block call ... process` spawns a CLI
+-- and the map asks once per candidate without a rex locator.
+local pid_cache = {}
+local PID_MS = 4000
+
+---@param session string
+---@param block string
+---@return table<integer, boolean>|nil
+local function block_pids(session, block)
+	local hit = pid_cache[block]
+	if hit and vim.uv.now() - hit.ts < PID_MS then
+		return hit.pids
+	end
+	local cli = require("ask_agent.rex_cli").path()
+	if not cli then
+		return nil
+	end
+	local ok, res = pcall(function()
+		return vim.system({ cli, "block", "call", "-s", session, "-b", block, "process" }, { text = true }):wait(2000)
+	end)
+	if not ok or not res or res.code ~= 0 then
+		return nil
+	end
+	local decoded, data = pcall(vim.json.decode, res.stdout)
+	if not decoded or type(data) ~= "table" then
+		return nil
+	end
+	local pids = {}
+	-- name the slots instead of listing them: `{ nil, child }` is a hole and ipairs
+	-- stops right there
+	for _, key in ipairs({ "foreground", "child" }) do
+		local slot = data[key]
+		if type(slot) == "table" and tonumber(slot.pid) then
+			pids[tonumber(slot.pid)] = true
+		end
+	end
+	for _, a in ipairs(data.ancestors or {}) do
+		if tonumber(a.pid) then
+			pids[tonumber(a.pid)] = true
+		end
+	end
+	pid_cache[block] = { ts = vim.uv.now(), pids = pids }
+	return pids
+end
+
+---Which pane runs a given process, for a target that never learnt its block.
+--
+-- An agent registers `{ session, block }` when it starts inside rex, but a pi (or any
+-- TUI) started before that field existed, or started in a way that loses `$REX_BLOCK`,
+-- only has a pid. Rex reports each block's foreground process and its ancestors, and a
+-- TUI is one of those, so the pid is enough to place it.
+---@param pid integer|string
+---@param data table|nil the `session inspect` result, when the caller already has it
+---@return string|nil block
+function M.by_pid(pid, data)
+	pid = tonumber(pid)
+	if not pid then
+		return nil
+	end
+	local session = M.session()
+	if not session then
+		return nil
+	end
+	if not data then
+		local ok, got = pcall(M.inspect, session)
+		if not ok or type(got) ~= "table" then
+			return nil
+		end
+		data = got
+	end
+	for _, w in ipairs(data.windows or {}) do
+		for _, p in ipairs(M.panes(w)) do
+			local pids = block_pids(session, p.id)
+			if pids and pids[pid] then
+				return p.id
+			end
+		end
+	end
+	return nil
+end
+
 ---Adapter contract: the window nvim lives in (falls back to the active window).
 ---@param session string|nil
 ---@return table|nil window, table|nil data, string|nil err

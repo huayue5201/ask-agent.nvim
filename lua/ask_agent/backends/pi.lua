@@ -75,6 +75,9 @@ local function scan()
 				local embedded = entry.embedded == true
 				local t = {
 					id = tostring(entry.pid),
+					-- the process itself: the map finds the pane it runs in when the
+					-- registry predates the `rex` field (see layouts.rex.by_pid)
+					pid = tonumber(entry.pid),
 					label = ("pid %s%s"):format(entry.pid, embedded and " (acp)" or ""),
 					cwd = entry.cwd,
 					sock = entry.sock,
