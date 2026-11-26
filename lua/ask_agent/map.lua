@@ -131,6 +131,9 @@ local function define_hl()
 		"AiMapFloatSel",
 		{ bg = blend(blend(chip_bg, chip_fg, 0.12), green, 0.34), fg = green, bold = true }
 	)
+	-- Pane frames: foreground only, so the pane's own background (selection included) still
+	-- shows through the box-drawing characters.
+	api.nvim_set_hl(0, "AiMapEdge", { fg = blend(chip_bg, chip_fg, 0.30) or chip_fg })
 	-- Tab strip: one row above the layout. The active tab borrows the selection color, so
 	-- "where I am" reads the same as "what I picked"; a busy tab carries a dot.
 	api.nvim_set_hl(0, "AiMapTab", { bg = bar_strip, fg = chip_fg })
@@ -496,11 +499,59 @@ local function cell_group(t, sel)
 	return "AiMapAgent"
 end
 
+--- Draw the pane's edges, so the tab's split tree reads as splits instead of as one field
+-- of background color. Tiled panes share one line per boundary (drawn on the near pane's
+-- own edge, nothing on the canvas edge), so a map the size of a postage stamp keeps its
+-- cells; a floating pane gets a box instead, because it sits on top of a boundary that is
+-- still there underneath.
+---@param g table canvas grid
+---@param t table geometry entry
+---@param right integer last canvas column
+---@param bottom integer last layout row
+local function outline(g, t, right, bottom)
+	local x0, x1, y0, y1 = t.x0, t.x1, t.y0, t.y1
+	local group = hl(g[y0][x0].group, "AiMapEdge")
+	local function put(y, x, ch)
+		if g[y] and g[y][x] then
+			g[y][x] = { ch = ch, group = group }
+		end
+	end
+	if t.pane.kind ~= "floating" then
+		if x1 < right then
+			for y = y0, y1 do
+				put(y, x1, "│")
+			end
+		end
+		if y1 < bottom then
+			for x = x0, x1 do
+				put(y1, x, "─")
+			end
+		end
+		return
+	end
+	if x1 - x0 < 1 or y1 - y0 < 1 then
+		return
+	end
+	for x = x0 + 1, x1 - 1 do
+		put(y0, x, "─")
+		put(y1, x, "─")
+	end
+	for y = y0 + 1, y1 - 1 do
+		put(y, x0, "│")
+		put(y, x1, "│")
+	end
+	put(y0, x0, "╭")
+	put(y0, x1, "╮")
+	put(y1, x0, "╰")
+	put(y1, x1, "╯")
+end
+
 local function paint(panes, by_pane, W, H, sel, frame, header, rail)
 	local yoff = header and 1 or 0
 	local rail_rows = (rail and #rail > 0) and 1 or 0
 	local geom = geometry(panes, by_pane, W, math.max(1, H - yoff - rail_rows), yoff)
 	local g = grid_new(W, H)
+	local bottom = math.max(1, H - rail_rows)
 	local tab_hit
 	if header then
 		tab_hit = draw_header(g, header, W)
@@ -509,6 +560,7 @@ local function paint(panes, by_pane, W, H, sel, frame, header, rail)
 	local clipped = 0
 	for _, t in ipairs(geom) do
 		fill(g, t.y0, t.y1, t.x0, t.x1, cell_group(t, sel))
+		outline(g, t, W, bottom)
 		for y = t.y0, t.y1 do
 			hit[y] = hit[y] or {}
 			owner[y] = owner[y] or {}

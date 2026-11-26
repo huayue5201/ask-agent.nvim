@@ -616,28 +616,15 @@ local function map_select(restrict, cands, note_avoid, cb, switch)
 		return false
 	end
 
-	-- The tab to open on: the window nvim itself lives in, unless nothing is drawn
-	-- there — then the first window that has a candidate, so the map never opens on an
-	-- empty canvas while the agent it was opened for sits in another tab.
-	local active = window.window_id
-	local own_drawn, first_drawn = false, nil
-	for _, item in ipairs(items) do
-		local wi = item.pane_id and pane_win[item.pane_id]
-		local id = wi and windows[wi] and windows[wi].id
-		if id then
-			first_drawn = first_drawn or id
-			own_drawn = own_drawn or id == active
-		end
-	end
-	if not own_drawn and first_drawn then
-		active = first_drawn
-	end
+	-- The tab to open on: the window nvim itself lives in. That is the split the user is
+	-- looking at, so the map always reflects the current tab — agents in other tabs keep
+	-- their digit in the strip, and the ones with no cell at all stay on the rail.
 	map.select({
 		tick = animate and tick or nil,
 		windows = windows,
 		items = items,
 		rail = rail,
-		active = active,
+		active = window.window_id,
 		cursor_pane = layout.cursor and layout.cursor() or nil,
 		on_choose = function(item)
 			if not item then

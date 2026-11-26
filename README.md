@@ -768,7 +768,10 @@ session, another host) stay list-only, reachable with `<Tab>`.
 
 Colors, icons and letters: each instance has a stable color derived from its `id:ts`,
 used both in the map and in the list, plus its agent glyph. The letter is bold.
-The map itself is compact (blocks touch) and centered on screen.
+The map itself is compact (blocks touch) and centered on screen. The lines between panes
+are drawn (`│` for a vertical split, `─` for a horizontal one), so the tab's split tree is
+visible even where no agent sits; a floating pane gets a full box instead, because it
+covers a boundary that is still there underneath.
 
 Only the cell under the cursor is asked for a name: the selected pane shows its agent
 name (the same name as in the list and the winbar) instead of the letter, shortened with

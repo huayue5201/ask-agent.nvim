@@ -276,4 +276,36 @@ vim.api.nvim_feedkeys("\r", "x", false)
 assert(only_choice and only_choice.target.label == "deck", "the rail is selectable by default")
 vim.api.nvim_buf_delete(0, { force = true })
 
+-- The split tree is drawn: a two-pane tab shows the line between its panes, so the map
+-- reflects the tab's layout instead of only the cells that happen to hold an agent.
+map.select({ panes = panes, items = items })
+local split = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+local saw_split = false
+for _, line in ipairs(split) do
+	if line:find("│", 1, true) then
+		saw_split = true
+	end
+end
+assert(saw_split, "a split tab draws the line between its panes")
+assert(not split[#split]:find("─", 1, true), "a pane that reaches the canvas edge has no bottom line")
+vim.api.nvim_buf_delete(0, { force = true })
+
+-- One pane fills the tab: no split line to draw, so the canvas stays clean.
+map.select({ panes = { { id = "solo", rect = { 0, 0, 1, 1 }, kind = "tiled" } }, items = {} })
+local solo = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+assert(not solo:find("│", 1, true) and not solo:find("─", 1, true), "an unsplit tab draws no lines")
+vim.api.nvim_buf_delete(0, { force = true })
+
+-- A floating pane is boxed: it covers a real boundary, so its shape has to be visible.
+map.select({
+	panes = {
+		{ id = "under", rect = { 0, 0, 1, 1 }, kind = "tiled" },
+		{ id = "front", rect = { 0.25, 0.25, 0.5, 0.5 }, kind = "floating" },
+	},
+	items = { { pane_id = "front", target = { label = "front" }, name = "front", icon = "" } },
+})
+local floated = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+assert(floated:find("╭", 1, true) and floated:find("╯", 1, true), "a floating pane is drawn as a box")
+vim.api.nvim_buf_delete(0, { force = true })
+
 print("MAP OK")
