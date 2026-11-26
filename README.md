@@ -719,7 +719,9 @@ Bundled backends:
 
 - `pi` — reads `~/.cache/pi-agent/ask/<pid>.json` registrations written by the pi
   extension in [`extensions/nvim-context.ts`](extensions/nvim-context.ts), talks to the
-  instance's unix socket.
+  instance's unix socket. The extension rewrites that file every 30 seconds, and a
+  live socket whose file is missing or unreadable is still listed (by pid) instead of
+  dropping out of the picker.
 - `generic` — the tmux factory above, plus `tmux_panes(match)`,
   `tmux_panes_by_cmd(pattern)` and `state_file(dir, opts)` for hook-written busy markers.
 - `claude` — Claude Code in tmux, busy state read from the marker files its hooks write:

@@ -50,6 +50,18 @@ local function alive(pid)
 	return ok and err_name == "EPERM"
 end
 
+---Where a pid runs, for an instance whose registry cannot say: Linux keeps the cwd in
+-- /proc, elsewhere this is nil and the instance simply sorts as another project.
+---@param pid integer
+---@return string|nil
+local function cwd_of(pid)
+	local ok, path = pcall(vim.uv.fs_readlink, "/proc/" .. pid .. "/cwd")
+	if ok and type(path) == "string" and path ~= "" then
+		return path
+	end
+	return nil
+end
+
 ---Read the registry directory once; split entries into live and exited instances (most recent first).
 ---Dead entries are kept so the picker can show "not running" instead of silently hiding them.
 ---@return table[] live, table[] dead
@@ -59,12 +71,14 @@ local function scan()
 	if vim.fn.isdirectory(dir) == 0 then
 		return live, dead
 	end
+	local seen = {}
 	for _, name in ipairs(vim.fn.readdir(dir) or {}) do
 		if name:match("%.json$") then
 			local ok, entry = pcall(function()
 				return vim.json.decode(table.concat(vim.fn.readfile(dir .. "/" .. name), "\n"))
 			end)
 			if ok and type(entry) == "table" and entry.sock then
+				seen[tostring(entry.pid)] = true
 				-- Only live pids are usable (uv.kill avoids a subprocess: ~0.001ms vs
 				-- ~1.9ms for vim.fn.system). Note uv.kill does not throw; its
 				-- return value is the result: true when alive, nil + "ESRCH" when
@@ -97,6 +111,29 @@ local function scan()
 				}
 				table.insert(pid_alive and live or dead, t)
 			end
+		end
+	end
+	-- A live instance whose registry file is gone (a cleaning script, a crash between
+	-- write and rename, a hand-deleted cache) is still listening, so it is still
+	-- sendable: list it by pid instead of letting it vanish from the picker. Only
+	-- the pid is known for certain; the rest is filled in once it writes the file
+	-- again (the extension rewrites it every 30 seconds).
+	for _, name in ipairs(vim.fn.readdir(dir) or {}) do
+		local pid = tonumber(name:match("^(%d+)%.sock$"))
+		if pid and not seen[tostring(pid)] and alive(pid) then
+			seen[tostring(pid)] = true
+			local st = vim.uv.fs_stat(dir .. "/" .. name)
+			table.insert(live, {
+				id = tostring(pid),
+				pid = pid,
+				label = ("pid %d"):format(pid),
+				sock = dir .. "/" .. name,
+				cwd = cwd_of(pid),
+				ts = st and math.floor(st.mtime.sec) or 0,
+				embedded = false,
+				busy = false,
+				registry_missing = true,
+			})
 		end
 	end
 	table.sort(live, function(a, b)

@@ -440,6 +440,9 @@ A target is one instance:
   layout    optional: same, in the shape another layout adapter expects
   icon      optional per-instance glyph
   avoid     optional warning to show before sending
+  registry_missing optional: the instance's registry file is gone, so only its
+            pid and socket are known (the pi backend lists a live socket even
+            when nothing describes it)
 
 Porting to another agent, in five lines: if it runs in a tmux pane, the bundled
 factory is all you need (no new file, no plugin change):
