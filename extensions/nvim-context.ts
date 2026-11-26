@@ -348,15 +348,29 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 	}
 
 	async function stopInbox(): Promise<void> {
+		if (heartbeat) {
+			clearInterval(heartbeat);
+			heartbeat = undefined;
+		}
 		inbox?.close();
 		inbox = undefined;
 		await unlink(ASK_REG).catch(() => {});
 		await unlink(ASK_SOCK).catch(() => {});
 	}
 
+	/**
+	 * 登记文件可能被别处清掉（清理脚本、手滑 rm、崩溃清理），而 socket 还活着：那样 nvim
+	 * 就再也看不见这个实例，直到它跑完一轮。心跳把它重新写回来，代价是每 30 秒一个
+	 * 几百字节的文件 —— 比“面板里凭空少一个 agent”便宜得多。
+	 */
+	let heartbeat: ReturnType<typeof setInterval> | undefined;
+
 	pi.on("session_start", async () => {
 		try {
 			await startInbox();
+			if (!heartbeat) {
+				heartbeat = setInterval(() => void writeRegistry(), 30_000);
+			}
 		} catch (e) {
 			// socket 起不来不该阻断 session
 			console.error(`[nvim-context] inbox failed: ${e instanceof Error ? e.message : String(e)}`);
