@@ -40,6 +40,12 @@ const ANSWERS_DIR = path.join(CACHE_ROOT, "ask-agent", "answers");
  * 不会出现在 nvim 里 —— 登记时标出来，让 nvim 侧默认跳过（backends/init.lua 的 avoid）。
  */
 const EMBEDDED = process.argv.some((a, i, argv) => a === "--mode" && argv[i + 1] === "rpc");
+/**
+ * rex 的终端 block 与 session：跑在 rex 分屏里时才有，nvim 侧据 block 定位这个实例
+ * 在地图上的格子。session 常常缺（嵌入/嵌套的编辑器只继承 block），所以只要求 block。
+ */
+const REX_BLOCK = process.env.REX_BLOCK;
+const REX_SESSION = process.env.REX_SESSION;
 
 /** nvim 的 context.capture 抓下来的锚点（结构见 lua/ask_agent/context.lua） */
 type AnchorPayload = {
@@ -291,24 +297,25 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 	 * 先写临时文件再 rename，免得 nvim 读到写了一半的 JSON。
 	 */
 	async function writeRegistry(): Promise<void> {
-		const entry = {
-			pid: PID,
-			sock: ASK_SOCK,
-			cwd: process.cwd(),
-			ts: Math.floor(Date.now() / 1000),
-			embedded: EMBEDDED,
-			busy,
-			// 跑在 rex 里时把所在 block 一起登记：nvim 侧据此把这个实例映射到终端
-			// 分屏里的具体位置（浮窗地图选目标用）。REX_SESSION 常常没有（嵌入/嵌套的
-			// 编辑器只继承 REX_BLOCK），所以把它当可选项 —— 缺了由 block 反查 session。
-			rex: REX_BLOCK ? { block: REX_BLOCK, session: REX_SESSION } : undefined,
-		};
 		const tmp = `${ASK_REG}.tmp`;
 		try {
+			const entry = {
+				pid: PID,
+				sock: ASK_SOCK,
+				cwd: process.cwd(),
+				ts: Math.floor(Date.now() / 1000),
+				embedded: EMBEDDED,
+				busy,
+				// 跑在 rex 里时把所在 block 一起登记：nvim 侧据此把这个实例映射到终端
+				// 分屏里的具体位置（浮窗地图选目标用）。
+				rex: REX_BLOCK ? { block: REX_BLOCK, session: REX_SESSION } : undefined,
+			};
 			await writeFile(tmp, JSON.stringify(entry));
 			await rename(tmp, ASK_REG);
 		} catch {
-			// 登记失败只是让 nvim 看不见这个实例，绝不打断 session
+			// 登记失败只是让 nvim 看不见这个实例，绝不打断 session。整个构造也放在
+			// try 里：这里抛出的任何错误都会顺着 agent_start 变成未捕获异常，直接
+			// 结束用户的 pi 进程。
 		}
 	}
 
@@ -361,15 +368,18 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 	/**
 	 * 登记文件可能被别处清掉（清理脚本、手滑 rm、崩溃清理），而 socket 还活着：那样 nvim
 	 * 就再也看不见这个实例，直到它跑完一轮。心跳把它重新写回来，代价是每 30 秒一个
-	 * 几百字节的文件 —— 比“面板里凭空少一个 agent”便宜得多。
+	 * 几百字节的文件 —— 比"面板里凭空少一个 agent"便宜得多。
+	 * `.catch` 不是多余的：裸的 `void writeRegistry()` 一旦 reject 就是未捕获异常，
+	 * 会直接把 pi 带走。
 	 */
+	const refresh = () => void writeRegistry().catch(() => {});
 	let heartbeat: ReturnType<typeof setInterval> | undefined;
 
 	pi.on("session_start", async () => {
 		try {
 			await startInbox();
 			if (!heartbeat) {
-				heartbeat = setInterval(() => void writeRegistry(), 30_000);
+				heartbeat = setInterval(refresh, 30_000);
 			}
 		} catch (e) {
 			// socket 起不来不该阻断 session
@@ -383,7 +393,7 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 		busy = true;
 		runText = undefined;
 		runStartedAt = Date.now();
-		void writeRegistry();
+		refresh();
 	});
 	// 收集中间消息：最后一轮的 assistant 文本就是这个任务的答案
 	pi.on("message_end", (event: any) => {
@@ -429,7 +439,7 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 	});
 	pi.on("agent_settled", () => {
 		busy = false;
-		void writeRegistry();
+		refresh();
 	});
 
 	async function pickInteractive(ctx: any): Promise<Instance | undefined> {
