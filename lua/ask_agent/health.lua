@@ -69,7 +69,7 @@ function M.check()
 	-- backends and their instances
 	local backends = require("ask_agent.backends")
 	local ids = {}
-	for _, mod in ipairs(backends.list() or {}) do
+	for _, mod in ipairs(backends.all() or {}) do
 		ids[#ids + 1] = mod.id
 		local good, list = pcall(mod.targets)
 		if not good then
@@ -135,7 +135,12 @@ function M.check()
 	end
 	local snap = require("ask_agent.snapshot")
 	if snap.enabled then
-		info(("turn snapshots: %d kept in %s"):format(#snap.list(), snap.path or "?"))
+		info(
+			("turn snapshots: %d kept in %s"):format(
+				#snap.list(),
+				snap.path or (vim.fn.stdpath("cache") .. "/ask-agent/snapshots.json")
+			)
+		)
 	else
 		info("turn snapshots: disabled (snapshots = false)")
 	end
