@@ -189,7 +189,10 @@ assert(not tab2:find("b", 1, true) and not tab2:find("one", 1, true), "the previ
 assert(vim.api.nvim_win_is_valid(0) and vim.api.nvim_win_get_config(0).relative ~= "", "a digit never picks an agent")
 vim.api.nvim_feedkeys("1", "x", false)
 local tab1_again = map_lines()
-assert(tab1_again:find("one", 1, true) and not tab1_again:find("three", 1, true), "switching back restores the first tab")
+assert(
+	tab1_again:find("one", 1, true) and not tab1_again:find("three", 1, true),
+	"switching back restores the first tab"
+)
 vim.api.nvim_buf_delete(0, { force = true })
 
 -- A tab without agents is still a complete map of that window's layout, and opening the map
@@ -227,10 +230,7 @@ for i = 1, 30 do
 	dense_items[i] = { pane_id = id, target = { label = id }, name = id, icon = "" }
 end
 map.select({ panes = dense, items = dense_items })
-assert(
-	map_lines():find("clipped", 1, true),
-	"a canvas too small for its layout says how many agents it cannot show"
-)
+assert(map_lines():find("clipped", 1, true), "a canvas too small for its layout says how many agents it cannot show")
 vim.api.nvim_buf_delete(0, { force = true })
 
 -- Agents with no pane (a desktop app) go on a rail under the canvas instead of vanishing:

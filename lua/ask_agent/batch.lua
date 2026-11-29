@@ -155,7 +155,10 @@ function M.send(opts)
 		if opts.backend then
 			restrict = backends.get(opts.backend)
 			if not restrict then
-				notify.notify(("[ask_agent] No backend registered with id %s"):format(opts.backend), vim.log.levels.WARN)
+				notify.notify(
+					("[ask_agent] No backend registered with id %s"):format(opts.backend),
+					vim.log.levels.WARN
+				)
 				return false
 			end
 		end

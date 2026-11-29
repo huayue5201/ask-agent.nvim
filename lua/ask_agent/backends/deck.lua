@@ -411,8 +411,7 @@ function M.send(target, text, opts)
 	}
 	inflight[key] = rec
 
-	local explicit_session = (target and target.session_id)
-		or (opts and opts.session_id)
+	local explicit_session = (target and target.session_id) or (opts and opts.session_id)
 	local body = { text = text, cwd = cwd }
 	if type(explicit_session) == "string" and explicit_session ~= "" then
 		body.session_id = explicit_session
@@ -547,8 +546,7 @@ function M.cancel(target, cb)
 			end
 			local ok, obj = pcall(vim.json.decode, res.stdout or "")
 			local turns = ok and type(obj) == "table" and type(obj.turns) == "table" and obj.turns or {}
-			local sid = (target and target.session_id)
-				or (target and target.cwd and sessions[target.cwd])
+			local sid = (target and target.session_id) or (target and target.cwd and sessions[target.cwd])
 			if not sid then
 				cb(false, "还不知道当前会话；先发一轮或指定 session_id")
 				return

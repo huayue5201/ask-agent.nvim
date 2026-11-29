@@ -119,14 +119,17 @@ assert(args:find("curl", 1, true), "request runs through curl")
 assert(deck.probe(t).state == "working", "working while the answer streams")
 
 -- 7. a successful stream: deltas are folded into the answer, done ends it
-call.cb(res(0, sse({
-	started("turn-1", "sess-1"),
-	{ type = "assistant_start", message_id = "m1" },
-	{ type = "delta", text = "你" },
-	{ type = "delta", text = "好" },
-	{ type = "done", usage = { prompt_tokens = 1, completion_tokens = 2 } },
-	{ type = "end" },
-})))
+call.cb(res(
+	0,
+	sse({
+		started("turn-1", "sess-1"),
+		{ type = "assistant_start", message_id = "m1" },
+		{ type = "delta", text = "你" },
+		{ type = "delta", text = "好" },
+		{ type = "done", usage = { prompt_tokens = 1, completion_tokens = 2 } },
+		{ type = "end" },
+	})
+))
 flush()
 assert(deck.probe(t).state == "done", "done after the stream ended")
 assert(deck._inflight[deck._key(t)].answer == "你好", "deltas folded into the answer")
@@ -142,7 +145,9 @@ assert(deck.probe(t).state == "idle", "then falls back to idle")
 
 -- 9. an error event inside a 200 stream is an error too
 deck.send(t, "q", { task_id = "task-3" })
-last_call().cb(res(0, sse({ started("turn-3", "sess-1"), { type = "error", message = "max tokens" }, { type = "end" } })))
+last_call().cb(
+	res(0, sse({ started("turn-3", "sess-1"), { type = "error", message = "max tokens" }, { type = "end" } }))
+)
 flush()
 local stream_err = deck.probe(t)
 assert(stream_err.state == "error" and stream_err.msg:match("max tokens"), "in-stream error")
