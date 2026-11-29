@@ -62,7 +62,10 @@ const read = async () => JSON.parse(await readFile(reg, "utf8"));
 await fire("session_start", { type: "session_start" }, {});
 await new Promise((r) => setTimeout(r, 50));
 
-assert(tools.has("nvim_ask"), "nvim_ask 没注册");
+// 工具只供上下文（nvim 读态、权限闸门），不提供 agent 主动提问的出口：
+// 提问属于对话本身，卡片会把「为什么问」的上下文一并藏起来。
+assert(!tools.has("nvim_ask"), "nvim_ask 不该存在");
+assert(tools.has("nvim"), "nvim 没注册");
 const first = await read();
 assert(first.pid === pid, `pid 不对: ${first.pid}`);
 assert(first.rex?.block === "block:test", `rex.block 丢了: ${JSON.stringify(first.rex)}`);
@@ -72,6 +75,25 @@ await stat(sock);
 await fire("agent_start");
 await new Promise((r) => setTimeout(r, 50));
 assert((await read()).busy === true, "agent_start 后 busy 应为 true");
+
+// 阻塞式弹框：nvim 靠 registry 的 waiting 区分“在跑工具”和“在等你选”
+await fire("ui_prompt_start", { type: "ui_prompt_start", reason: "ui_prompt", kind: "select", title: "Which plan?" });
+await new Promise((r) => setTimeout(r, 50));
+const asked = await read();
+assert(asked.waiting?.kind === "select", `waiting.kind 丢了: ${JSON.stringify(asked.waiting)}`);
+assert(asked.waiting?.title === "Which plan?", `waiting.title 丢了: ${JSON.stringify(asked.waiting)}`);
+assert(typeof asked.waiting?.since === "number", "waiting.since 应该是毫秒时间戳");
+
+await fire("ui_prompt_end", { type: "ui_prompt_end", reason: "ui_prompt", kind: "select", title: "Which plan?" });
+await new Promise((r) => setTimeout(r, 50));
+assert((await read()).waiting === undefined, "弹框关闭后 waiting 应该被清掉");
+
+// 没有标题的 custom 弹框也要登记，kind 兜底为 custom
+await fire("ui_prompt_start", { type: "ui_prompt_start", kind: "custom" });
+await new Promise((r) => setTimeout(r, 50));
+assert((await read()).waiting?.kind === "custom", "非 tui 标题的 waiting 也要写");
+await fire("ui_prompt_end", { type: "ui_prompt_end", kind: "custom" });
+await new Promise((r) => setTimeout(r, 50));
 
 await fire("agent_settled");
 await new Promise((r) => setTimeout(r, 50));

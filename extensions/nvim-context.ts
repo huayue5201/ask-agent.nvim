@@ -264,6 +264,12 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 	let runText: string | undefined;
 	/** 这一轮何时开始：只认开始之后才发出的任务，避免把上一轮的答案记到新问题上 */
 	let runStartedAt = 0;
+	/**
+	 * 正在等待用户回答的阻塞式 ctx.ui 弹框（pi 自己的选择框、别的扩展、项目信任框）。
+	 * pi 在深度 0→1 时发 `ui_prompt_start`、关闭时发 `ui_prompt_end`，nvim 侧据此
+	 * 把实例标成 blocked —— 光看 busy 的话，“等你选方案”和“在跑工具”长得一样。
+	 */
+	let waiting: { kind: string; title?: string; since: number } | undefined;
 
 	async function handleAsk(line: string, socket: net.Socket): Promise<void> {
 		let payload: AskPayload;
@@ -293,7 +299,8 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 
 	/**
 	 * 重写登记文件：`busy` 是 nvim 判断“这一轮还在跑”的唯一依据 —— 没有它，
-	 * 每个 pi 实例永远被看成 idle，面板里的任务就永远停在运行态。
+	 * 每个 pi 实例永远被看成 idle，面板里的任务就永远停在运行态。`waiting`
+	 * 报告阻塞式弹框，nvim 据此把 blocked 与 working 区分开。
 	 * 先写临时文件再 rename，免得 nvim 读到写了一半的 JSON。
 	 */
 	async function writeRegistry(): Promise<void> {
@@ -306,6 +313,8 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 				ts: Math.floor(Date.now() / 1000),
 				embedded: EMBEDDED,
 				busy,
+				// {kind, title, since} while a ctx.ui dialog blocks the agent, else omitted
+				waiting,
 				// 跑在 rex 里时把所在 block 一起登记：nvim 侧据此把这个实例映射到终端
 				// 分屏里的具体位置（浮窗地图选目标用）。
 				rex: REX_BLOCK ? { block: REX_BLOCK, session: REX_SESSION } : undefined,
@@ -439,6 +448,20 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 	});
 	pi.on("agent_settled", () => {
 		busy = false;
+		refresh();
+	});
+	// 阻塞式弹框打开/关闭：这是 nvim 唯一能知道“agent 正在等你选”的信号。
+	// 只认最外层（pi 已经把嵌套压平成一次 start/end），标题可能没有。
+	pi.on("ui_prompt_start", (event: any) => {
+		waiting = {
+			kind: typeof event?.kind === "string" ? event.kind : "custom",
+			title: typeof event?.title === "string" && event.title !== "" ? event.title : undefined,
+			since: Date.now(),
+		};
+		refresh();
+	});
+	pi.on("ui_prompt_end", () => {
+		waiting = undefined;
 		refresh();
 	});
 
@@ -716,88 +739,6 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 					"The user refused this command in their editor. Do not retry it as-is; ask what they want, or propose a safer alternative.",
 			};
 		}
-	});
-
-	const askParams = Type.Object({
-		question: Type.String({ description: "要问用户的问题（一句话，显示为卡片标题）" }),
-		message: Type.Optional(Type.String({ description: "补充说明，可多行（命令内容、涉及的文件等）" })),
-		options: Type.Optional(
-			Type.Array(Type.String(), {
-				description: "候选答案；省略则让用户自由输入。给了选项时用户按 1-9 选，回车提交",
-			}),
-		),
-		timeout_sec: Type.Optional(Type.Number({ description: "等多久（秒，默认 120）；超时就当用户没回答" })),
-	});
-
-	pi.registerTool({
-		name: "nvim_ask",
-		label: "Ask via Neovim",
-		description:
-			"Ask the user a question through a card in their running Neovim instance, and wait for the answer. Use it when a decision belongs to the human: a destructive command, which of two files they meant, an ambiguous requirement. Falls back to the terminal prompt when no Neovim instance is available.",
-		promptSnippet: "Ask the human a question in their Neovim editor and block until they answer",
-		promptGuidelines: [
-			"Prefer nvim_ask over guessing whenever the next step is destructive or ambiguous; do not ask about things you can read from the repository yourself.",
-			"Keep the question to one decision. Put the command or the alternatives in `message`, and the candidate answers in `options`.",
-		],
-		parameters: askParams,
-		async execute(_toolCallId, p, signal, _onUpdate, ctx) {
-			const options = (p.options ?? []).filter((o) => typeof o === "string" && o.trim() !== "");
-			const timeoutMs = Math.max(5, Math.min(3600, p.timeout_sec ?? 120)) * 1000;
-			const method: PromptRequest["method"] = options.length > 0 ? "select" : "input";
-			const req: PromptRequest = {
-				method,
-				title: p.question,
-				message: p.message,
-				options: options.length > 0 ? options : undefined,
-				timeout: timeoutMs,
-			};
-
-			const { instance } = await needInstance();
-			let answer: PromptAnswer | undefined;
-			let via = "nvim";
-			if (instance) {
-				try {
-					answer = await askNvim(instance, req, timeoutMs, signal);
-				} catch (e) {
-					// 卡片没能送达（nvim 退出、socket 失效）才降级；用户主动取消不再打扰
-					const msg = e instanceof Error ? e.message : String(e);
-					if (msg === "cancelled") {
-						return { content: [{ type: "text", text: "用户取消了这次提问。" }], details: { cancelled: true } };
-					}
-					via = `fallback (${msg})`;
-				}
-			} else {
-				via = "terminal";
-			}
-
-			if (!answer) {
-				// 没有 nvim / 卡片失败：退回 pi 自己的终端提示（非交互模式下这个也会失败）
-				try {
-					if (options.length > 0) {
-						const picked = await ctx.ui.select(p.question, options);
-						answer = { value: picked };
-					} else {
-						const typed = await ctx.ui.input(p.question, p.message);
-						answer = { value: typed ?? undefined };
-					}
-				} catch {
-					answer = undefined;
-				}
-			}
-
-			if (!answer || answer.cancelled) {
-				return {
-					content: [{ type: "text", text: `用户没有回答（${via}）。` }],
-					details: { answer: null, via },
-					isError: true,
-				};
-			}
-			const text = answer.confirmed !== undefined ? (answer.confirmed ? "允许" : "拒绝") : (answer.value ?? "");
-			return {
-				content: [{ type: "text", text: `用户回答：${text}` }],
-				details: { answer, via },
-			};
-		},
 	});
 
 	pi.registerCommand("nvim-pin", {

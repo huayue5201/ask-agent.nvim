@@ -78,4 +78,44 @@ local stale = pi.stale_targets()
 assert(#stale >= 1, "the exited instance is still listed as stale")
 assert(stale[1].id ~= tostring(pid), "our live instance is never stale")
 
+-- 7) A blocking ctx.ui dialog (pi's `ui_prompt_start`) must read as blocked, not busy:
+--    that is how "the agent asks which plan to take" becomes visible to nvim at all.
+local function reg(fields)
+	local body = {
+		pid = pid,
+		sock = vim.fs.joinpath(dir, pid .. ".sock"),
+		cwd = "/tmp/the-project",
+		ts = 43,
+	}
+	for k, v in pairs(fields) do
+		body[k] = v
+	end
+	write(pid .. ".json", vim.json.encode(body))
+	return pi.targets()[1]
+end
+
+local t = reg({ busy = true, waiting = { kind = "select", title = "Which plan?", since = 1 } })
+local w = pi.probe(t)
+assert(w.running == true and w.state == "blocked", vim.inspect(w))
+assert(w.kind == "question" and w.msg == "Which plan?", vim.inspect(w))
+
+-- a confirm gates the work itself (project trust fires before the turn, busy false)
+t = reg({ busy = false, waiting = { kind = "confirm", title = "Trust this project?" } })
+w = pi.probe(t)
+assert(w.state == "blocked" and w.kind == "permission", vim.inspect(w))
+
+-- the user's own picker while idle (/model, /sessions) is not "waiting for you"
+t = reg({ busy = false, waiting = { kind = "select", title = "Choose model" } })
+w = pi.probe(t)
+assert(w.state == nil and w.busy == nil, vim.inspect(w))
+
+-- dialog closed again: plain busy, no state
+t = reg({ busy = true })
+w = pi.probe(t)
+assert(w.busy == true and w.state == nil, vim.inspect(w))
+
+-- a malformed waiting block must not fake a blocked state
+t = reg({ busy = false, waiting = "yes" })
+assert(pi.probe(t).state == nil, "bad waiting must be ignored")
+
 print("PI OK")

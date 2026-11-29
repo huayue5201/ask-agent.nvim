@@ -968,12 +968,13 @@ Guarantees worth relying on:
 - **No notification noise** — a rendered card supersedes the "is waiting for you"
   notification for that agent.
 
-For `pi`, [`extensions/nvim-context.ts`](extensions/nvim-context.ts) exposes it as
-the `nvim_ask` tool (with a fallback to pi's own terminal prompt when no Neovim
-instance is reachable), and uses the same card as a permission gate: a destructive
-`bash` call (`rm -rf`, `git reset --hard`, `sudo`, `curl … | sh`, `DROP TABLE`, …)
-asks you first and is blocked when you say no. `ASK_AGENT_PERM=off` turns the gate
-off; without Neovim, and outside the TUI, it fails open rather than blocking work
+For `pi`, [`extensions/nvim-context.ts`](extensions/nvim-context.ts) uses the same card as
+a permission gate: a destructive `bash` call (`rm -rf`, `git reset --hard`, `sudo`,
+`curl … | sh`, `DROP TABLE`, …) asks you first and is blocked when you say no.
+It deliberately does *not* expose the card as a tool the agent can call to ask
+questions — questions belong in the conversation, not on a card that hides the
+context that made them necessary. `ASK_AGENT_PERM=off` turns the gate off;
+without Neovim, and outside the TUI, it fails open rather than blocking work
 nobody can approve.
 
 ## API
@@ -1038,7 +1039,19 @@ A source that knows the real thing wins: rex reports each block's
 status (`working` / `blocked` with `kind` / `done` / `error` metadata), which is
 used when the target carries `rex = { session, block }`. Otherwise the backend's
 probe decides (`busy` → working, else idle, no probe → unknown, `running = false`
-→ gone). When a turn ends while we know we sent something into it, the state
+→ gone).
+
+`pi` reports one thing more. Its extension listens to pi's own
+`ui_prompt_start` / `ui_prompt_end` events and writes
+`waiting = { kind, title, since }` into the registry while a blocking `ctx.ui`
+dialog is open — pi's picker, another extension's form, the project-trust prompt.
+The probe turns that into `blocked`, because `busy` alone cannot tell "the agent
+is asking which plan to take" from "a tool is running": both look identical from
+the outside. `confirm` maps to `permission`, every other kind to `question`. An
+idle `select`/`input` is assumed to be your own picker (`/model`, `/sessions`)
+and is not announced.
+
+When a turn ends while we know we sent something into it, the state
 becomes `done` with `unread = true`; that survives later polls that only know
 `idle`, until you acknowledge it.
 
@@ -1104,7 +1117,8 @@ A blocked agent is reported, never answered from Neovim: the sidebar and statusl
 show `blocked` (with the agent's own message) and `<CR>` brings its terminal window
 to the front. Permission prompts, choices and passwords are answered in that
 terminal — the protocol carries no structured options, so injecting text would be
-a guess.
+a guess. (The permission gate routed through the nvim bridge is answered in a card
+instead; the TUI prompts pi raises itself stay in its terminal.)
 
 Journal: the tasks and unread marks are written to
 `stdpath("cache")/ask-agent/journal.json` (1 s debounce, tasks older than a week

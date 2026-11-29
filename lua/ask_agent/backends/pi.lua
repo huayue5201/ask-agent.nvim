@@ -8,10 +8,14 @@
 --     `task_id` is optional and opaque: the extension quotes it back with the
 --     final answer (`action=result` over the nvim bridge), so the question and
 --     the answer can be paired without parsing a transcript.
---   ~/.cache/pi-agent/ask/<pid>.json   registry {pid, sock, cwd, ts, embedded, busy}
+--   ~/.cache/pi-agent/ask/<pid>.json   registry {pid, sock, cwd, ts, embedded, busy, waiting}
 --     `busy` is rewritten by the extension on agent_start/agent_settled, so nvim can
 --     tell "idle" from "processing a task"; messages sent while busy are queued by pi
 --     as follow-ups instead of interrupting the current tool chain.
+--     `waiting = {kind, title, since}` appears while a blocking `ctx.ui` dialog is
+--     open (pi's own picker, another extension, the project-trust prompt). That is
+--     the only way to tell "the agent asks you to pick a plan" from "it is running
+--     a tool": both look like busy from the outside.
 -- `embedded=true` means this pi runs as `pi --mode rpc` (started and owned by an
 -- ACP client such as codecompanion): messages sent to it only go back to that
 -- client, never to nvim. Such instances are excluded from cwd matching by
@@ -62,6 +66,33 @@ local function cwd_of(pid)
 	return nil
 end
 
+---pi's `UIPromptKind` mapped onto the state layer's blocked kinds: only `confirm`
+---gates a destructive action, the rest are questions the agent needs answered.
+local WAITING_KINDS = {
+	confirm = "permission",
+	select = "question",
+	input = "question",
+	editor = "question",
+	custom = "question",
+}
+
+---Normalise the registry's `waiting` field; nil when no dialog is open.
+---@param entry table
+---@return { kind: string, raw_kind: string, title: string|nil, since: integer|nil }|nil
+local function waiting_of(entry)
+	local w = entry.waiting
+	if type(w) ~= "table" then
+		return nil
+	end
+	local raw = type(w.kind) == "string" and w.kind or "custom"
+	return {
+		kind = WAITING_KINDS[raw] or "question",
+		raw_kind = raw,
+		title = type(w.title) == "string" and w.title ~= "" and w.title or nil,
+		since = tonumber(w.since),
+	}
+end
+
 ---Read the registry directory once; split entries into live and exited instances (most recent first).
 ---Dead entries are kept so the picker can show "not running" instead of silently hiding them.
 ---@return table[] live, table[] dead
@@ -105,6 +136,9 @@ local function scan()
 					-- true while a turn is running: a question sent now is queued
 					-- as a follow-up, not answered immediately
 					busy = entry.busy == true,
+					-- a blocking ctx.ui dialog is open: the agent is waiting for the
+					-- user right now (surfaced as `blocked` by probe)
+					waiting = waiting_of(entry),
 					avoid = embedded
 							and "embedded pi (driven by codecompanion/ACP): replies only appear in that chat buffer"
 						or nil,
@@ -162,7 +196,7 @@ end
 ---Is the instance still there, and is it free? Re-checked when the picker opens, because
 ---an instance can exit between listing and choosing.
 ---@param target table
----@return { running: boolean, busy?: boolean, detail?: string }
+---@return { running: boolean, busy?: boolean, state?: string, kind?: string, msg?: string, detail?: string }
 function M.probe(target)
 	if not alive(tonumber(target.id)) then
 		return { running = false, detail = "process exited" }
@@ -173,12 +207,29 @@ function M.probe(target)
 	-- busy is carried by the listing; re-read the registry so a turn that started
 	-- (or settled) while the picker was open is reflected
 	local busy = target.busy == true
+	local waiting = target.waiting
 	local ok, entry = pcall(function()
 		local path = ask_dir() .. "/" .. tostring(target.id) .. ".json"
 		return vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
 	end)
 	if ok and type(entry) == "table" then
 		busy = entry.busy == true
+		waiting = waiting_of(entry)
+	end
+	-- An open dialog means the agent cannot continue until the user answers, so it
+	-- outranks `busy`. While idle, `select`/`input` prompts are usually the user's
+	-- own picker (`/model`, `/sessions`), which must not be announced as "waiting
+	-- for you"; a `confirm` is reported either way because it gates the work itself
+	-- (the project-trust prompt fires before the turn, while busy is still false).
+	if waiting and (busy or waiting.raw_kind == "confirm") then
+		return {
+			running = true,
+			busy = busy,
+			state = "blocked",
+			kind = waiting.kind,
+			msg = waiting.title,
+			detail = waiting.title and ("waiting: " .. waiting.title) or "waiting for input",
+		}
 	end
 	if busy then
 		return { running = true, busy = true, detail = "busy" }
