@@ -212,6 +212,23 @@ notify.notify("seven", vim.log.levels.INFO, { sound = true })
 assert(vim.deep_equal(ran, { "afplay", "/x.aiff" }), "a list runs as-is: " .. vim.inspect(ran))
 notify.sound_cmd = nil
 
+-- several nvims watch the same agent: the first one to ring claims it for every
+-- instance (a sound is then played once, not once per window)
+notify.dedupe = true
+local claim = vim.fn.stdpath("cache") .. "/ask-agent/sound/" .. vim.fn.sha256("agent:x"):sub(1, 32)
+vim.fn.mkdir(vim.fn.fnamemodify(claim, ":h"), "p")
+vim.fn.writefile({ tostring(vim.uv.os_getppid()) }, claim)
+notify.notify("agent:x", vim.log.levels.INFO, { sound = true })
+assert(bells == 3, "another live nvim already rang it: " .. bells)
+vim.fn.writefile({ "999999" }, claim)
+notify.notify("agent:x", vim.log.levels.INFO, { sound = true })
+assert(bells == 4, "a dead owner's claim is taken over: " .. bells)
+notify.dedupe = false
+notify.notify("agent:x", vim.log.levels.INFO, { sound = true })
+assert(bells == 5, "dedupe = false rings per instance: " .. bells)
+notify.dedupe = true
+vim.fn.delete(vim.fn.fnamemodify(claim, ":h"), "rf")
+
 rawset(io, "stdout", stdout)
 
 print("NOTIFY OK")

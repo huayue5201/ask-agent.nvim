@@ -16,6 +16,10 @@ local M = {}
 M.style = true
 ---Ring the terminal bell with every notification (default false).
 M.sound = false
+---Play a shared sound once, not once per Neovim (default true). Several
+---instances (and several projects) watch the same agents, so the owner claim in
+---the cache dir makes only the first one ring.
+M.dedupe = true
 ---Play this command instead of the bell (`{ "afplay", "/System/Library/Sounds/
 ---Glass.aiff" }`); the terminal's own bell is silent in most setups.
 ---@type string[]|nil
@@ -84,6 +88,54 @@ local function stock_notify()
 	return source:find("vim/_core/editor", 1, true) ~= nil or source:find("vim/_editor", 1, true) ~= nil
 end
 
+---Who may play a sound for `key`: several Neovim instances observe the same
+---agent, and without a shared claim each of them would ring it. The claim is a
+---file holding the pid of the instance that rang first; a claim whose owner has
+---exited is taken over, so a restarted or remaining nvim still rings.
+---@param key string
+---@return boolean owner
+local function claim(key)
+	if not M.dedupe then
+		return true
+	end
+	local dir = vim.fn.stdpath("cache") .. "/ask-agent/sound"
+	pcall(vim.fn.mkdir, dir, "p")
+	local path = ("%s/%s"):format(dir, vim.fn.sha256(key):sub(1, 32))
+	local function owner_of()
+		local ok, lines = pcall(vim.fn.readfile, path)
+		local pid = ok and tonumber(lines[1] or "") or nil
+		if not pid then
+			return nil
+		end
+		if pid == vim.uv.os_getpid() then
+			return "self"
+		end
+		-- luv reports errno as a return value instead of raising: 0 = alive,
+		-- EPERM = alive but owned by someone else, anything else = gone
+		local ok, res = pcall(vim.uv.kill, pid, 0)
+		return (ok and (res == 0 or res == "EPERM")) and "other" or nil
+	end
+	for _ = 1, 3 do
+		local fd = vim.uv.fs_open(path, "wx", 384)
+		if fd then
+			pcall(vim.uv.fs_write, fd, tostring(vim.uv.os_getpid()) .. "\n", 0)
+			pcall(vim.uv.fs_close, fd)
+			return true
+		end
+		local who = owner_of()
+		if who == "self" then
+			return true
+		end
+		if who == "other" then
+			return false
+		end
+		-- a stale/dead claim: unlink and try to create it ourselves
+		pcall(vim.uv.fs_unlink, path)
+	end
+	-- fail open: a broken claim must not silence the notification
+	return true
+end
+
 ---Ring the terminal bell (or play `sound_cmd`).
 local function ring()
 	if M.sound_cmd then
@@ -123,7 +175,7 @@ local function fit(msg)
 end
 
 ---@param opts { style?: boolean, sound?: boolean, sound_cmd?: string|string[],
----  popup?: boolean, popup_ms?: integer, respect_belloff?: boolean }|nil
+---  popup?: boolean, popup_ms?: integer, respect_belloff?: boolean, dedupe?: boolean }|nil
 function M.setup(opts)
 	opts = opts or {}
 	if opts.style ~= nil then
@@ -143,6 +195,9 @@ function M.setup(opts)
 	end
 	if opts.respect_belloff ~= nil then
 		M.respect_belloff = opts.respect_belloff ~= false
+	end
+	if opts.dedupe ~= nil then
+		M.dedupe = opts.dedupe ~= false
 	end
 end
 
@@ -217,7 +272,11 @@ function M.notify(msg, level, opts)
 		sound = M.sound
 	end
 	if sound then
-		ring()
+		-- `opts.dedupe` names the shared thing (an agent key): one nvim rings it
+		local key = (opts and opts.dedupe) or msg
+		if claim(key) then
+			ring()
+		end
 	end
 	-- a notification UI plugin owns the message only when it actually replaced
 	-- vim.notify; merely being loaded (fidget, snacks, noice often are) must not

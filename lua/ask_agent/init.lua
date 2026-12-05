@@ -1490,7 +1490,7 @@ end
 --- keymaps belong to the user's config (see README "Usage").
 --- `opts.layout` picks a layout adapter (default: first usable one, see ask_agent.layouts).
 --- `opts.bridge` is forwarded to ask_agent.bridge (unless false), and `opts.aliases` to ask_agent.aliases when present.
----@param opts { default?: string, extra?: table[], matching?: string, picker?: string, show_stale?: boolean, layout?: string, icons?: table, icon_colors?: table, aliases?: table, map?: table, bridge?: table|false, spinner?: string[], tick?: integer, state_interval?: integer, state_notify?: boolean, notify?: table, notify_gap?: integer, notify_style?: boolean, notify_sound?: boolean, notify_sound_cmd?: string|string[], notify_belloff?: boolean, notify_popup?: boolean, notify_popup_ms?: integer, persist?: boolean|{ path?: string, enabled?: boolean }, tree_lines?: boolean, running_line?: string, task_limit?: integer, groups?: boolean, rail?: boolean, hl?: table, keys?: table, context_lines?: integer, max_selection?: integer, max_selection_bytes?: integer, project?: table, task_ttl?: integer, results?: boolean, snapshots?: table|false, changes?: table|false, history?: table, prompts?: table, review?: table, view?: table }|nil
+---@param opts { default?: string, extra?: table[], matching?: string, picker?: string, show_stale?: boolean, layout?: string, icons?: table, icon_colors?: table, aliases?: table, map?: table, bridge?: table|false, spinner?: string[], tick?: integer, state_interval?: integer, state_notify?: boolean, notify?: table, notify_gap?: integer, notify_style?: boolean, notify_sound?: boolean, notify_sound_cmd?: string|string[], notify_belloff?: boolean, notify_dedupe?: boolean, notify_popup?: boolean, notify_popup_ms?: integer, persist?: boolean|{ path?: string, enabled?: boolean }, tree_lines?: boolean, running_line?: string, task_limit?: integer, groups?: boolean, rail?: boolean, hl?: table, keys?: table, context_lines?: integer, max_selection?: integer, max_selection_bytes?: integer, project?: table, task_ttl?: integer, results?: boolean, snapshots?: table|false, changes?: table|false, history?: table, prompts?: table, review?: table, view?: table }|nil
 function M.setup(opts)
 	opts = opts or {}
 	matching = opts.matching or "exact"
@@ -1536,6 +1536,7 @@ function M.setup(opts)
 		sound = opts.notify_sound,
 		sound_cmd = opts.notify_sound_cmd,
 		respect_belloff = opts.notify_belloff,
+		dedupe = opts.notify_dedupe,
 		popup = opts.notify_popup,
 		popup_ms = opts.notify_popup_ms,
 	})

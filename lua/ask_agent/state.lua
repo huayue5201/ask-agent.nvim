@@ -259,7 +259,8 @@ end
 local function announce(rec, key, ctx)
 	local text, level, sound = message(rec, key, ctx)
 	if text then
-		notify.notify(text, level, { sound = sound })
+		-- one agent is one sound across every nvim watching it (see notify.claim)
+		notify.notify(text, level, { sound = sound, dedupe = rec.key })
 	end
 end
 

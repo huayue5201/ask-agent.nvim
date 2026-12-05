@@ -384,6 +384,9 @@ require("ask_agent").setup({
 	notify_sound = false,
 	-- play this instead of the terminal bell (most terminals are silent by default)
 	notify_sound_cmd = { "afplay", "/System/Library/Sounds/Glass.aiff" },
+	-- the same agent makes one sound across every nvim watching it (default true);
+	-- only the first instance to see the change rings
+	notify_dedupe = true,
 	-- show state notifications as a small card in the corner (default false):
 	-- a cmdline line is redrawn away by the next keystroke, a card is not
 	notify_popup = false, -- this block shows the defaults; set true for the corner card
@@ -1201,7 +1204,10 @@ default to the least intrusive setting:
   terminals are silent for a bell anyway, so `notify_sound_cmd` plays a real
   sound instead — on macOS `afplay /System/Library/Sounds/Glass.aiff` is one
   line of config. `notify_sound = true` sounds *every* notification;
-  `opts.sound` on a single `notify.notify()` call overrides both.
+  `opts.sound` on a single `notify.notify()` call overrides both. With several
+  nvims open, the same agent still rings only once: the first instance to see
+  the change claims the sound in the cache dir, and a restarted/remaining nvim
+  takes the claim over (`notify_dedupe = false` rings per instance).
 - **Visibility.** Without a notification plugin, a message is one line on the
   cmdline, which the next keystroke redraws away. `notify_popup = true` draws a
   card in the top-right corner that stays for `notify_popup_ms` — the same
