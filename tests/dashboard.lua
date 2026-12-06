@@ -98,7 +98,7 @@ end
 assert(vim.wo[vim.api.nvim_get_current_win()].winbar:match("ask%-agent · 2"), "winbar counts the agents")
 -- tree lines: first child branches, the last one corners
 -- a rail under the fold glyph keeps the agent -> tasks connection continuous
-local rail = "\u{2502} "
+local rail = "  "
 local branch, corner = rail .. "\u{251c}\u{2500} ", rail .. "\u{2514}\u{2500} "
 assert(sent_text:sub(1, #branch) == branch, "first task branches off the agent: " .. sent_text)
 assert(queued_row_text:sub(1, #corner) == corner, "last task corners: " .. queued_row_text)

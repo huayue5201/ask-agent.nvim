@@ -323,7 +323,7 @@ local function task_prefix(i, n, L)
 	if not L.lines then
 		return gut .. "  ", 0, 0
 	end
-	local rail = tree_glyph("vertical", "│") .. " "
+	local rail = "  "
 	local branch = (i == n) and tree_glyph("corner", "└") or tree_glyph("branch", "├")
 	local horiz = tree_glyph("horizontal", "─")
 	return gut .. rail .. branch .. horiz .. " ", #gut + #rail + #branch, #horiz
