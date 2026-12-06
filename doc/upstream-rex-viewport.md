@@ -2,8 +2,9 @@
 
 Draft of a report for the Rex authors (no `rex feedback` command exists). Versions at
 the time of writing: `rex 0.0.1793645657-gd018d2`, `api revision 10`. Re-checked
-against `rex 0.1.0-preview.23` (commit `c67cc2d`, 2026-11-23): see the status section
-at the end, which is what is left to report.
+against `rex 0.1.0-preview.23` (commit `c67cc2d`, 2026-11-23) and again against
+`rex 1.0.2-preview.1` / `1.0.2-snapshot.3025` (`api revision 37`, 2026-12-04/05):
+see the status sections at the end, which are what is left to report.
 
 **Title:** Multi-client viewing: no viewport, no writable stream, no input arbitration
 
@@ -104,3 +105,42 @@ What the plugin does with what exists: the mirror reads `size`, and while `owner
 null it resizes the block to the float instead of cropping (nothing else is relying on
 that grid); an owned block keeps its owner's size and the mirror crops. `size` and
 `process` are called as methods on the same control connection — no `rex` subprocess.
+
+## Status after checking 1.0.2 (2026-12-06)
+
+Checked against the installed stable `rex 1.0.1` (commit `fd6318a`, api revision 31)
+and against `rex 1.0.2-preview.1` (commit `e4ea822`, api revision 37) and
+`1.0.2-snapshot.3025` (commit `7c7483f`, api revision 37). The preview and snapshot
+servers return an identical API document, so these results cover the newest build
+available at the time of writing. Each method and event was read from the running
+server with `rex api list --json` / `rex api describe`.
+
+1. **Not fixed.** `size` is unchanged: `{columns, rows, cell_width_px,
+   cell_height_px, owner, desired[]}`, with no `clipped` flag. There is still no
+   `viewport` method anywhere in the API. A viewer must still find its own
+   `client_id` in `desired` and compare it with the live grid by hand.
+2. **Not fixed.** The only data subprotocols are still `rex.data.terminal.v1`
+   (binary Ghostty snapshot) and `rex.data.bytes.v1` (file transfer, not terminal
+   output). There is no `rex.data.terminal.vt.v1`, and `format` has no `since`.
+   Mitigation only: `format.area` (below) lets a caller ask for the live screen
+   instead of the whole scrollback, which cuts the per-frame cost but is still a
+   full serialization, not an incremental stream.
+3. **Not fixed.** `write` is unchanged, with no lease, no owner gate and no opt-in
+   path for non-owners. The terminal event list has no event for input or writes
+   from another client, so remote typing still can't be rendered.
+4. **Partly fixed in 1.0.2 only.** `format` now takes `area: {from, to,
+   rectangle}`, where each end is `"cursor"` or `{tag: "active"|"screen"|
+   "history", x, y}`. `"active"` counts from the live screen, `"screen"` from the
+   first scrollback row through the live screen, and `"history"` covers only the
+   rows above the live screen (`rectangle` selects a cell block instead of text
+   between two points). That makes scrollback addressable by cell range, e.g.
+   `{"from": {"tag": "active", "x": 0, "y": 0}}` for just the live screen or
+   `{"to": "cursor"}` for everything up to the cursor. Still missing:
+   `first_line` / `limit` addressing and any seq. Older servers (including stable
+   1.0.1) ignore `area` and return everything, so a client must probe for it
+   rather than rely on the field being rejected.
+
+What remains to report, in the original order: `clipped`/`viewport` (1), a
+consumable or incremental stream (2), input arbitration (3), and cell-range
+scrollback addressing is now available in 1.0.2, so (4) is down to `limit`-style
+paging and a seq.
