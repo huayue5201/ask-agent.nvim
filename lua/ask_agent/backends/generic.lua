@@ -27,8 +27,8 @@
 -- instead; see the provider contract in `lua/ask_agent/backends/init.lua`.
 --
 -- Deliberately limited to one transport: talk to an already running process.
--- Deliver to it (a question), hear back from it (results, questions), answer it
--- (permission/question cards, see prompt.lua) -- but never own it. Spawning
+-- Deliver to it (a question), hear back from it (results) -- but never own it.
+-- Confirmation stays in the agent's own terminal UI, shown through a viewer. Spawning
 -- children, reading its stdout, reimplementing its UI and session management
 -- are all out of scope here -- that is codecompanion's job (ACP adapters
 -- included); do not build it twice.
@@ -134,41 +134,6 @@ function M.tmux(opts)
 			return false, ("tmux paste-buffer failed: %s"):format(err)
 		end
 		ok, err = tmux({ "send-keys", "-t", target.pane, keys_after })
-		if not ok then
-			return false, ("tmux send-keys failed: %s"):format(err)
-		end
-		return true
-	end
-
-	---Deliver a card answer into the pane the way a human would: a confirm is
-	---"y"/"n", a select is its 1-based index, typed text is pasted + Enter.
-	---The agent's own UI does the rest, so there is nothing to wait for.
-	function backend.respond(target, _, answer)
-		local keys, text
-		if answer.cancelled then
-			keys = "Escape"
-		elseif answer.confirmed ~= nil then
-			keys = answer.confirmed and "y" or "n"
-		elseif answer.index then
-			keys = tostring(answer.index)
-		elseif answer.value and answer.value ~= "" then
-			text = answer.value
-		else
-			return false, "nothing to type"
-		end
-		if text then
-			local buffer = ("ai-answer-%s"):format(id)
-			local ok, err = tmux({ "load-buffer", "-b", buffer, "-" }, text)
-			if not ok then
-				return false, ("tmux load-buffer failed: %s"):format(err)
-			end
-			ok, err = tmux({ "paste-buffer", "-b", buffer, "-d", "-t", target.pane })
-			if not ok then
-				return false, ("tmux paste-buffer failed: %s"):format(err)
-			end
-			keys = "Enter"
-		end
-		local ok, err = tmux({ "send-keys", "-t", target.pane, keys })
 		if not ok then
 			return false, ("tmux send-keys failed: %s"):format(err)
 		end

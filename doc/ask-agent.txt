@@ -12,7 +12,7 @@ CONTENTS                                              *ask-agent-contents*
   7. Instance names ............................. |ask-agent-aliases|
   8. Layout adapters ............................ |ask-agent-layouts|
   9. RPC bridge ................................. |ask-agent-bridge|
-     The reverse channel ........................ |ask-agent-prompt|
+     Confirming an agent ...................... |ask-agent-confirm|
   10. Agent status .............................. |ask-agent-status|
   11. Batch questions ........................... |ask-agent-batch|
   12. Change review ............................. |ask-agent-review|
@@ -92,6 +92,7 @@ require("ask_agent").setup({
     readonly = false,            -- refuse input even after `i` (tmux -r)
     width = 0.85,                -- share of the editor a big agent may take
     height = 0.75,               -- (1 = fill the screen)
+    auto_view = false,           -- open the mirror when blocked, close when done
   },
   map = {                        -- map canvas and labels (|ask-agent-pickers|)
     width = 0.25,                -- share of the editor width
@@ -185,6 +186,7 @@ Only the keys you pass change; everything else keeps its default. A top-level
 
                                                   *:AskAgentTarget*
 :AskAgentTarget [id]    Pin the target instance (skip matching); `!` clears.
+:AskAgentDeckTarget      Choose the StudyDeck project/conversation for this cwd.
 
                                                   *:AskAgentRename*
 :AskAgentRename         Name an instance; names show up in lists, prompts and
@@ -319,8 +321,8 @@ so the tab's split tree is visible even where no agent sits. A floating pane is
 drawn as a full box instead, since it covers a boundary that is still there
 underneath.
 
-Agents that have no pane at all (a desktop app such as `deck`) are drawn on a
-**rail**: one row under the canvas, `b ◇ deck · c pi`, with the same letters the
+Agents that have no pane at all (a desktop app such as StudyDeck) are drawn on a
+**rail**: one row under the canvas, `b ◇ StudyDeck · c pi`, with the same letters the
 list gives them, so a map with no terminal pane hosting an agent still opens and
 still picks. The rail row is clickable and reachable with `h`/`j`/`k`/`l`.
 
@@ -581,44 +583,39 @@ clients that only understand MCP get `agents`/`ask`/`task`/`status` as
 tools. Point the client at the script; it finds the nvim instance
 working in the current directory (override with `$ASK_AGENT_SOCK`).
 
-The reverse channel                                   *ask-agent-prompt*
+Confirming an agent                                   *ask-agent-confirm*
 
-The agent can also ask the user, over the same socket:
+When the agent stops to ask the user ("run this command?", "which file?"), the
+confirmation belongs to the agent's own terminal UI. The plugin does not render
+a prompt card or write answer files: it mirrors the agent's terminal into a
+float, where the same keys reach the agent directly through its session/pane.
 
->json
-{"action":"prompt","method":"select","title":"Run it?","options":["Allow","Block"],
- "message":"rm -rf build/","timeout":120000,"key":"pi:4123"}
+A blocking prompt is detected as `blocked` (pi reports `ui_prompt_start` /
+`ui_prompt_end`; rex reports it through OSC 7501; otherwise the backend probe
+sees it). The sidebar and statusline mark it, and `<CR>` in the dashboard opens
+the terminal mirror. The agent keeps running in its own session; the mirror is
+a second display. It closes itself when the agent leaves `blocked`, and `q` /
+`<C-q>` closes it without answering.
+
+>lua
+require("ask_agent").setup({
+  view = { auto_view = false },  -- true: open the mirror on blocked, close it
+                                 -- once the agent is unblocked
+})
 <
+With the default `auto_view = false`, only a notification is sent and the user
+opens the target agent's mirror from the dashboard with `<CR>`. With
+`auto_view = true`, the mirror pops open automatically when an agent becomes
+blocked and closes itself when the agent leaves `blocked`.
 
-The request carries an `id` (supplied or generated) and is answered exactly once,
-in `<cache>/ask-agent/answers/<id>.json`; `{"action":"answer","id":..,"value":..}`
-answers it programmatically and `{"action":"pending"}` lists what is waiting.
+The plugin never types an answer for the user: the agent's own UI owns the
+prompt, its options and its keys. Closing the mirror is not an answer.
 
-`require("ask_agent.prompt")` renders the card: `1`-`9` pick, `<CR>` submits the
-line under the cursor, `i` types an answer, `x` cancels (the agent falls back to
-its own prompt), `q` hides the card without answering. `:AskAgentAnswer [text]`
-reopens it or answers directly. A card that is on screen replaces the "is
-waiting for you" notification for that agent.
-
-  idempotent        a retried request returns the current status, not a new card
-  answered once     a second answer is refused instead of delivered twice
-  never late        past the request's `timeout` the card expires and writes
-                    nothing (the agent already used its own default)
-  nothing hanging   VimLeavePre cancels everything still open
-  no steal          a request arriving mid-insert waits for |InsertLeave|
-
-An agent whose dialog lives in its own terminal (`herdr`, `tmux`) has no request
-object to post, so the card is built on Neovim's side instead: `p` in the
-dashboard, or `:AskAgentAnswer` when nothing is pending. The answer is typed into
-the pane (confirm = `y`/`n`, select = its index, text = paste + Enter), never
-written to a file. Backends implement that as `respond(target, id, answer)`;
-without the hook the card refuses to open, since an answer nobody receives is
-worse than no card.
-
-For `pi`, extensions/nvim-context.ts also uses the card as a permission gate: a
-destructive `bash` call (`rm -rf`, `git reset --hard`, `sudo`, `curl ... | sh`,
-`DROP TABLE`, ...) is asked first and blocked on "no". `ASK_AGENT_PERM=off`
-disables the gate; without Neovim, and outside the TUI, it fails open.
+For `pi`, extensions/nvim-context.ts gates destructive `bash` calls (`rm -rf`,
+`git reset --hard`, `sudo`, `curl ... | sh`, `DROP TABLE`, ...) with pi's own
+TUI confirmation dialog. While that dialog is open pi reports `waiting`, so the
+agent appears as `blocked` and the user confirms in its terminal mirror.
+`ASK_AGENT_PERM=off` disables the gate; outside the TUI it fails open.
 
 ==============================================================================
 10. AGENT STATUS                                            *ask-agent-status*
@@ -742,8 +739,11 @@ when nothing does):
   })
 <
 
-A blocked instance is only reported: the sidebar and statusline show it, and
-`<CR>` jumps to its terminal. It is answered in that terminal, not from Neovim.
+A blocked instance is reported and confirmed in its own terminal UI: the sidebar
+and statusline show it, and `<CR>` opens a terminal mirror float that closes
+itself when the agent leaves `blocked` (`view.auto_view = true` opens and closes
+that mirror automatically). The answer is entered in the mirror, never guessed
+or injected from Neovim.
 Tasks and unread marks are journaled to
 `<cache>/ask-agent/journal.json` (1 s debounce, week-old tasks dropped, disable
 with `persist = false`), so a restart keeps pending work visible. A save *merges*

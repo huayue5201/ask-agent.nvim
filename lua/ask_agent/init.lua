@@ -1626,6 +1626,9 @@ function M.setup(opts)
 		width = vopts.width,
 		height = vopts.height,
 	}
+	state.auto_view = vopts.auto_view == true and function(rec)
+		return M.view(rec.target, { key = rec.key, close_on_unblocked = true })
+	end or nil
 	state.start(opts.state_interval or 2000)
 	local grp = vim.api.nvim_create_augroup("AskAgentState", { clear = true })
 	vim.api.nvim_create_autocmd("VimLeavePre", {

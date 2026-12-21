@@ -290,6 +290,57 @@ assert(n1 ~= n2, "two agents in one directory get different names: " .. n1 .. " 
 assert(n1:match(" ·%d+$") and n2:match(" ·%d+$"), "the shared name is numbered: " .. n1 .. " / " .. n2)
 assert(state.name(state.get("fake:a")) == "A", "a unique name is left alone")
 assert(not state.statusline():find("⚠"), "gone blocked is not counted")
+
+-- auto_view is tried once on entering blocked and suppresses the plain notification
+local opened = {}
+state.auto_view = function(rec)
+	opened[#opened + 1] = rec.key
+	return #opened == 1
+end
+backends.register({
+	id = "fake3",
+	label = "Fake3",
+	targets = function()
+		return { { id = "z", cwd = "/tmp", label = "z" } }
+	end,
+	probe = function()
+		return { running = true, state = "blocked", kind = "permission", msg = "allow?" }
+	end,
+	available = function()
+		return true
+	end,
+	send = function()
+		return true
+	end,
+})
+notes = {}
+state.refresh()
+assert(#opened == 1 and opened[1] == "fake3:z", "auto_view opens the mirror")
+assert(#notes == 0, "a mirror that opened suppresses the notification")
+state.auto_view = function(rec)
+	opened[#opened + 1] = rec.key
+	return false
+end
+backends.register({
+	id = "fake4",
+	label = "Fake4",
+	targets = function()
+		return { { id = "z", cwd = "/tmp", label = "z" } }
+	end,
+	probe = function()
+		return { running = true, state = "blocked", kind = "permission", msg = "allow?" }
+	end,
+	available = function()
+		return true
+	end,
+	send = function()
+		return true
+	end,
+})
+notes = {}
+state.refresh()
+assert(#opened == 2 and #notes == 1, "auto_view returning false falls back to notifying")
+state.auto_view = nil
 vim.notify = save_notify
 
 print("STATE OK")

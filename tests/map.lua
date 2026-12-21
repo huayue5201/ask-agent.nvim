@@ -259,6 +259,28 @@ vim.api.nvim_feedkeys("b", "x", false)
 assert(rail_choice and rail_choice.target.label == "deck", "the rail letter chooses the agent")
 vim.api.nvim_buf_delete(0, { force = true })
 
+-- A long rail label (deck's "project / conversation") must be shortened, not dropped:
+map.setup({ min_width = 16, max_width = 16, min_height = 5, max_height = 8 })
+local long_rail = {
+	{ pane_id = "r1", target = { label = "term" }, name = "term", icon = "" },
+	{ pane_id = nil, target = { label = "deck" }, name = "非常长的项目名 / 对话名", icon = "◇" },
+}
+local long_choice
+map.select({
+	panes = { { id = "r1", rect = { 0, 0, 1, 1 }, kind = "tiled" } },
+	items = long_rail,
+	rail = { long_rail[2] },
+	on_choose = function(item)
+		long_choice = item
+	end,
+})
+local ll = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+assert(ll[#ll]:find("…", 1, true), "a long rail label is shortened: " .. tostring(ll[#ll]))
+assert(vim.fn.strdisplaywidth(ll[#ll]) <= 16, "the shortened rail stays inside the map width")
+vim.api.nvim_feedkeys("b", "x", false)
+assert(long_choice and long_choice.target.label == "deck", "the shortened rail is still selectable by letter")
+vim.api.nvim_buf_delete(0, { force = true })
+
 -- A map where no agent has a pane is all rail: still a map, still pickable, no silent fallback.
 local only_rail = { { pane_id = nil, target = { label = "deck" }, name = "deck", icon = "◇" } }
 local only_choice

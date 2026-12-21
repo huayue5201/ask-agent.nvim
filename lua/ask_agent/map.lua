@@ -456,27 +456,34 @@ end
 ---@return table<integer, table>|nil hit cell → item
 local function draw_rail(g, y, W, rail, sel)
 	local hit, x = nil, 1
-	local first = true
-	for _, it in ipairs(rail) do
+	for i, it in ipairs(rail) do
 		local name = (type(it.name) == "string" and it.name) or tostring(it.label or "")
 		local glyph = (type(it.icon) == "string" and it.icon ~= "") and it.icon or nil
-		local body = (first and "" or " · ") .. (it.letter or "")
-		if glyph then
-			body = body .. " " .. glyph
+		local lead = (i == 1 and "" or " · ") .. (it.letter or "")
+		local head = lead .. (glyph and (" " .. glyph) or "")
+		local body = head .. " " .. name
+		local avail = W - x + 1
+		if vim.fn.strdisplaywidth(lead) > avail then
+			return hit
 		end
-		body = body .. " " .. name
+		if vim.fn.strdisplaywidth(body) > avail then
+			-- A desktop app's label can be a full "project / conversation" line: shorten
+			-- it instead of dropping the rail entry (and its letter) off the edge.
+			local name_avail = avail - vim.fn.strdisplaywidth(head .. " ")
+			local fitted = name_avail > 0 and textmod.fit(name, name_avail, { min = 1 }) or nil
+			body = fitted and (head .. " " .. fitted) or lead
+			if vim.fn.strdisplaywidth(body) > avail then
+				return hit
+			end
+		end
 		local w = vim.fn.strdisplaywidth(body)
-		if x + w - 1 > W then
-			return hit -- the rest does not fit; letters still work, so nothing is lost
-		end
 		local group = (sel == it) and "AiMapSel" or "AiMapAgent"
 		text(g, y, x, W, body, hl(group, "Bold"))
 		hit = hit or {}
-		for i = x, math.min(W, x + w - 1) do
-			hit[i] = it
+		for col = x, math.min(W, x + w - 1) do
+			hit[col] = it
 		end
 		x = x + w
-		first = false
 	end
 	return hit
 end

@@ -32,8 +32,6 @@ const ASK_DIR = path.join(CACHE_ROOT, "pi-agent", "ask");
 const PID = process.pid;
 const ASK_SOCK = path.join(ASK_DIR, `${PID}.sock`);
 const ASK_REG = path.join(ASK_DIR, `${PID}.json`);
-/** nvim 侧 lua/ask_agent/prompt.lua 把回答写在这里（原子 rename）；本扩展读完即删 */
-const ANSWERS_DIR = path.join(CACHE_ROOT, "ask-agent", "answers");
 /**
  * 这个 pi 是被 ACP/RPC 客户端（codecompanion 经 pi-acp 用 `pi --mode rpc` 拉起）托管的吗？
  * 是的话会话归那个客户端所有：往这里 sendUserMessage，回复只会流向它，
@@ -190,61 +188,6 @@ function rpc<T = any>(sock: string, request: Record<string, unknown>, timeoutMs 
 			},
 		);
 	});
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-type PromptRequest = {
-	method: "select" | "confirm" | "input" | "editor";
-	title: string;
-	message?: string;
-	options?: string[];
-	placeholder?: string;
-	/** nvim 侧用它决定卡片何时自行消失（agent 先超时，文件绝不后写） */
-	timeout?: number;
-};
-
-type PromptAnswer = { value?: string; confirmed?: boolean; cancelled?: boolean };
-
-function answerPath(id: string): string {
-	return path.join(ANSWERS_DIR, `${id.replace(/[^A-Za-z0-9_.-]/g, "_")}.json`);
-}
-
-/**
- * 让用户在他自己的 nvim 里回答（浮窗卡片）。
- *
- * 这里只是在等一个文件：卡片怎么画、用户多久回来，都与 agent 无关。等待期间
- * 不阻塞 pi 的其它工作之外的东西 —— 这是"agent 停下来问"，本来就要停。
- */
-async function askNvim(
-	instance: Instance,
-	req: PromptRequest,
-	timeoutMs: number,
-	signal?: AbortSignal,
-): Promise<PromptAnswer> {
-	const id = `pi-${PID}-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 8)}`;
-	const asked = await rpc<{ ok: boolean; error?: string }>(instance.sock, { action: "prompt", id, ...req }, 8000);
-	if (asked?.ok === false) throw new Error(asked.error ?? "nvim refused the prompt");
-	const file = answerPath(id);
-	const deadline = Date.now() + timeoutMs;
-	while (Date.now() < deadline) {
-		if (signal?.aborted) {
-			await rpc(instance.sock, { action: "answer", id, cancelled: true }, 4000).catch(() => {});
-			throw new Error("cancelled");
-		}
-		let body: { answer?: PromptAnswer } | undefined;
-		try {
-			body = JSON.parse(await readFile(file, "utf8"));
-		} catch {
-			body = undefined;
-		}
-		if (body) {
-			await unlink(file).catch(() => {});
-			return body.answer ?? {};
-		}
-		await sleep(120);
-	}
-	throw new Error("the user did not answer in time");
 }
 
 function label(i: Instance): string {
@@ -674,9 +617,10 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	// ---- 权限闸门：destructive 命令默认问人，不走卡片就退回 pi 自己的确认 ----
-	// `ASK_AGENT_PERM=off` 关掉。没有 nvim 实例又不是 TUI（rpc/print 模式）时放行：
-	// 那张卡片根本没人看，问下去只会把无人值守的跑批卡死。
+	// ---- 权限闸门：destructive 命令在 pi 自己的 TUI 里确认，nvim 只看镜像 ----
+	// 确认框是 pi 自己的阻塞式弹框：registry 的 waiting 让 nvim 把实例标成 blocked，
+	// 面板/自动弹窗里打开它的终端镜像，用户在镜像里确认后弹框关闭、镜像自动关闭。
+	// `ASK_AGENT_PERM=off` 关掉。非 TUI（rpc/print）没有人能确认，直接放行。
 	const DANGEROUS: RegExp[] = [
 		/\brm\s+(-[A-Za-z]*[rf][A-Za-z]*\s+)+/,
 		/\bgit\s+(push\s+(--force|-f)\b|reset\s+--hard\b|clean\s+-[A-Za-z]*f)/,
@@ -699,38 +643,14 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 		const input = event.input as { command?: unknown } | undefined;
 		const command = typeof input?.command === "string" ? input.command : "";
 		if (!command || !DANGEROUS.some((re) => re.test(command))) return;
+		if (ctx.mode !== "tui") return;
 
-		const req: PromptRequest = {
-			method: "confirm",
-			title: "允许执行这条命令？",
-			// 只给一眼能判断的部分：整条命令进卡片正文，太长的截断
-			message: command.length > 1500 ? `${command.slice(0, 1500)}…` : command,
-			timeout: PERM_TIMEOUT,
-		};
-		let allowed: boolean | undefined;
-		const { instance } = await needInstance();
-		if (instance) {
-			try {
-				const answer = await askNvim(instance, req, PERM_TIMEOUT);
-				allowed = answer.cancelled ? false : answer.confirmed === true;
-			} catch (e) {
-				// 卡片没送达 vs 用户拒绝是两件事：前者继续找别的问法，后者必须拦住
-				const msg = e instanceof Error ? e.message : String(e);
-				if (msg === "cancelled") allowed = false;
-				else console.error(`[nvim-context] permission card failed: ${msg}`);
-			}
-		}
-		if (allowed === undefined) {
-			if (ctx.mode === "tui") {
-				try {
-					allowed = (await ctx.ui.confirm("Allow this command?", command)) === true;
-				} catch {
-					// 连终端确认都弹不出来：fail open，别让确认机制本身成为故障点
-					allowed = true;
-				}
-			} else {
-				allowed = true;
-			}
+		let allowed = true;
+		try {
+			allowed = (await ctx.ui.confirm("Allow this command?", command, { timeout: PERM_TIMEOUT })) === true;
+		} catch {
+			// 连终端确认都弹不出来：fail open，别让确认机制本身成为故障点
+			allowed = true;
 		}
 		if (!allowed) {
 			return {

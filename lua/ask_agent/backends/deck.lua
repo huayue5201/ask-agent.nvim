@@ -24,7 +24,7 @@
 -- calls it too, so it reads the handshake file and local state, and refreshes the
 -- remote turn list in the background at most once every REMOTE_TTL.
 
-local M = { id = "deck", label = "deck", needs_source = true }
+local M = { id = "deck", label = "StudyDeck", needs_source = true }
 
 ---State per target id:
 ---  { state = "working" | "done" | "error" | "idle", msg?, ts?, task_id?, turn?, session?, answer? }
@@ -163,6 +163,39 @@ function M.available()
 	return true
 end
 
+local SELECTION_FILE = vim.fn.stdpath("cache") .. "/ask-agent/deck-targets.json"
+local selection_cache
+---@return table<string, table>
+local function selections()
+	if selection_cache then
+		return selection_cache
+	end
+	selection_cache = {}
+	if vim.fn.filereadable(SELECTION_FILE) == 1 then
+		local ok, data = pcall(vim.json.decode, table.concat(vim.fn.readfile(SELECTION_FILE), "\n"))
+		if ok and type(data) == "table" and type(data.cwd) == "table" then
+			selection_cache = data.cwd
+		end
+	end
+	return selection_cache
+end
+
+local function save_selection(cwd, value)
+	local stored = {
+		session_id = value.session_id,
+		project_id = value.project_id,
+		mode = value.mode,
+	}
+	selections()[cwd] = stored
+	pcall(vim.fn.mkdir, vim.fn.fnamemodify(SELECTION_FILE, ":h"), "p")
+	local fd = io.open(SELECTION_FILE, "w")
+	if not fd then
+		return
+	end
+	fd:write(vim.json.encode({ version = 1, cwd = selections() }))
+	fd:close()
+end
+
 ---@return table[]
 function M.targets()
 	local hs = M.handshake()
@@ -170,12 +203,17 @@ function M.targets()
 		return {}
 	end
 	local cwd = vim.fn.getcwd()
+	local chosen = selections()[cwd]
 	return {
 		{
 			id = "deck",
-			label = "deck",
+			label = M.label,
 			cwd = cwd,
 			port = hs.port,
+			session_id = type(chosen) == "table" and chosen.session_id or nil,
+			project_id = type(chosen) == "table" and chosen.project_id or nil,
+			project_mode = type(chosen) == "table" and chosen.mode or nil,
+			needs_session = true,
 		},
 	}
 end
@@ -264,6 +302,88 @@ local function request(hs, method, path, opts)
 		return false
 	end
 	return proc ~= nil
+end
+
+---Pick a project/conversation for this cwd and remember it for later sends.
+---@param cwd string|nil
+---@param cb fun(target: table|nil, err: string|nil)
+function M.choose(cwd, cb)
+	cwd = cwd or vim.fn.getcwd()
+	local hs = M.handshake()
+	if not hs or not alive(hs.pid) then
+		cb(nil, "StudyDeck 没在运行")
+		return
+	end
+	request(hs, "GET", "/api/ask-targets", {
+		timeout = 10,
+		cb = function(res)
+			if not res then
+				cb(nil, "无法读取 StudyDeck 目标")
+				return
+			end
+			if res.code ~= 0 then
+				cb(nil, err_text(res))
+				return
+			end
+			local ok, data = pcall(vim.json.decode, res.stdout)
+			if not ok or type(data) ~= "table" then
+				cb(nil, "ask-targets 返回不是 JSON")
+				return
+			end
+			local items = {}
+			for _, project in ipairs(data.projects or {}) do
+				local pname = project.title or "未命名项目"
+				for _, session in ipairs(project.sessions or {}) do
+					items[#items + 1] = {
+						kind = "session",
+						project_id = project.id,
+						session_id = session.id,
+						label = pname .. " / " .. (session.title or "未命名对话"),
+						detail = (session.messages or 0) .. " 条消息",
+					}
+				end
+				items[#items + 1] = {
+					kind = "new",
+					project_id = project.id,
+					label = pname .. " / ＋ 新建对话",
+					detail = "发送时新建",
+				}
+			end
+			for _, session in ipairs(data.loose or {}) do
+				items[#items + 1] = {
+					kind = "session",
+					session_id = session.id,
+					label = "未归类对话 / " .. (session.title or "未命名对话"),
+					detail = (session.messages or 0) .. " 条消息",
+				}
+			end
+			if #items == 0 then
+				cb(nil, "StudyDeck 里还没有项目或对话")
+				return
+			end
+			for i, item in ipairs(items) do
+				item.index = i
+			end
+			vim.ui.select(items, {
+				prompt = "StudyDeck 发送到哪个对话？",
+				format_item = function(item)
+					return ("#%d %s  %s"):format(item.index or 0, item.label, item.detail or "")
+				end,
+			}, function(item)
+				if not item then
+					return
+				end
+				local chosen = {
+					label = item.label,
+					session_id = item.session_id,
+					project_id = item.project_id,
+					mode = item.kind == "new" and "new" or nil,
+				}
+				save_selection(cwd, chosen)
+				cb(chosen, nil)
+			end)
+		end,
+	})
 end
 
 ---Resolve a cwd to the app's bound session without creating one.
@@ -393,6 +513,24 @@ function M.send(target, text, opts)
 	local cwd = (target and target.cwd) or vim.fn.getcwd()
 	local origin = hs or { port = port }
 
+	-- First send from a cwd has no chosen conversation yet: ask once, then remember.
+	-- This also covers <leader>aq auto-picking deck without showing :AskAgentTarget.
+	local has_explicit = (target and (target.session_id or target.project_id)) or (opts and opts.session_id)
+	if not has_explicit then
+		M.choose(cwd, function(chosen)
+			if not chosen then
+				vim.notify("[ask_agent] 未选择 StudyDeck 项目/对话", vim.log.levels.WARN)
+				return
+			end
+			target = target or { id = "deck", cwd = cwd, port = port }
+			target.session_id = chosen.session_id
+			target.project_id = chosen.project_id
+			target.project_mode = chosen.mode
+			M.send(target, text, opts)
+		end)
+		return true
+	end
+
 	-- The app runs one turn per session (and a session is picked by cwd), so a second
 	-- send to the same session would be rejected there anyway: refuse here, before the
 	-- round trip.
@@ -414,7 +552,13 @@ function M.send(target, text, opts)
 	local explicit_session = (target and target.session_id) or (opts and opts.session_id)
 	local body = { text = text, cwd = cwd }
 	if type(explicit_session) == "string" and explicit_session ~= "" then
-		body.session_id = explicit_session
+		body.target = { kind = "session", id = explicit_session }
+	elseif target and type(target.project_id) == "string" and target.project_id ~= "" then
+		body.target = {
+			kind = "project",
+			id = target.project_id,
+			mode = target.project_mode == "new" and "new" or "reuse",
+		}
 	end
 	body = vim.json.encode(body)
 	request(origin, "POST", "/api/ask", {
@@ -434,6 +578,15 @@ function M.send(target, text, opts)
 			rec.session = folded.session or rec.session
 			rec.answer = folded.text
 			rec.usage = folded.usage
+			if type(rec.session) == "string" and rec.session ~= "" then
+				local chosen = selections()[cwd]
+				if type(chosen) == "table" then
+					chosen.session_id = rec.session
+					chosen.project_id = nil
+					chosen.mode = nil
+					save_selection(cwd, chosen)
+				end
+			end
 			if rec.session and rec.cwd then
 				sessions[rec.cwd] = rec.session
 			end

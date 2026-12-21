@@ -176,6 +176,7 @@ assert(#vim.api.nvim_list_wins() == before, "the duplicate check left one float 
 -- the float follows the agent's lifecycle: gone means closed
 local backends = require("ask_agent.backends")
 local alive = true
+local pstate = "idle"
 backends.register({
 	id = "fakeview",
 	label = "fake",
@@ -186,7 +187,7 @@ backends.register({
 		return true
 	end,
 	probe = function()
-		return { running = alive, state = "idle" }
+		return { running = alive, state = pstate }
 	end,
 })
 local state = require("ask_agent.state")
@@ -202,8 +203,26 @@ view.register({
 		return { cmd = { "sh", "-c", "sleep 5" } }
 	end,
 })
-ok = view.open({ id = "a1", backend = "fakeview", label = "tiny agent" })
-assert(ok, "a viewer for a tracked agent opens")
+-- a confirmation mirror closes itself once the agent leaves the blocked state
+pstate = "blocked"
+state.refresh()
+ok = view.open({ id = "a1", backend = "fakeview", label = "tiny agent" }, { key = "fakeview:a1", close_on_unblocked = true })
+assert(ok, "a confirmation mirror opens")
+pstate = "working"
+state.refresh()
+vim.wait(300)
+assert(#vim.api.nvim_list_wins() == before, "a confirmation mirror closes when unblocked")
+-- opening the same agent normally (no close_on_unblocked) keeps it open
+pstate = "blocked"
+state.refresh()
+ok = view.open({ id = "a1", backend = "fakeview", label = "tiny agent" }, { key = "fakeview:a1" })
+assert(ok, "a plain viewer opens")
+pstate = "working"
+state.refresh()
+vim.wait(80)
+assert(#vim.api.nvim_list_wins() == before + 1, "a plain viewer stays open when unblocked")
+view.close()
+vim.wait(30)
 alive = false
 state.refresh()
 vim.wait(300)

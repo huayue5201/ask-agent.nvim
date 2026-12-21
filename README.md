@@ -70,7 +70,7 @@ the same agent is mirrored into a float, terminal mode, `<C-q>` to close.
   sent (`spinner` running, `✓` done, `✗` failed). `<CR>` on an agent opens it in a
   viewer float (rex, tmux, herdr, or any viewer you register); on a task another tool
   dispatched, it jumps to the code anchor that task carries, and on a turn of your own
-  it opens the agent (see `v` for the diff). Blocked prompts, finished turns, failures and
+  it opens the agent (see `v` for the diff). Blocked transitions, finished turns, failures and
   an agent exiting mid-turn are reported through `vim.notify`; `ask_agent.statusline()`
   puts the counts (`⠹ 2 ⚠ 1 ? 1 ✓ 3`) where you want them.
 - **View an agent without leaving Neovim** — `<CR>` on an agent in the sidebar opens
@@ -161,6 +161,7 @@ animated spinner and a real `<Tab>` round-trip between the map and the list.
 | `:AskAgentCancel` | Cancel the running turn (backends that can, e.g. `deck`) |
 | `:AskAgentPicker [map\|list]` | Choose the multi-candidate picker |
 | `:AskAgentTarget [id]` | Pin the target instance (`!` clears) |
+| `:AskAgentDeckTarget` | Choose the StudyDeck project/conversation for this cwd |
 | `:AskAgentRename` | Name an instance (`!` clears the name) |
 | `:AskAgentDashboard` | Sidebar tree: agents + their queued/sent tasks (jump / send / flush / ack) |
 | `:AskAgentBatch` | Queue a question at the cursor instead of sending it now |
@@ -457,8 +458,10 @@ require("ask_agent").setup({
 	-- `:AskAgentDashboard` <CR> opens the agent in a float; readonly refuses input
 	-- (tmux -r, the rex mirror drops stdin). width/height are fractions of the
 	-- editor and cap a viewer that knows the agent's own grid (an agent bigger
-	-- than the screen gets this share of it; 1 fills the screen).
-	view = { readonly = false, width = 0.85, height = 0.75 },
+	-- than the screen gets this share of it; 1 fills the screen). auto_view opens
+	-- the mirror automatically when an agent becomes blocked and closes it when
+	-- the agent leaves blocked; false only notifies, and you open it yourself.
+	view = { readonly = false, width = 0.85, height = 0.75, auto_view = false },
 
 	-- delivered questions, newest 200, with their anchors; `false` records nothing.
 	-- path moves the journal; max_text caps one record (a huge paste is truncated).
@@ -923,62 +926,43 @@ Tools: `agents`, `ask`, `task`, `status` — the same actions as the
 bridge, forwarded to the nvim instance working in the current directory (or
 `$ASK_AGENT_SOCK`). It is python3 + `nvim` only; nothing to install.
 
-## The reverse channel (the agent asks, you answer)
+## Confirming an agent (mirror its own prompt)
 
-Everything above is one direction: you send a question, the agent writes files.
-The other half is the agent stopping to ask *you* — "run this command?", "which
-file did you mean?" — and Neovim answering.
+Everything else is one direction: you send a question, the agent works. When the
+agent stops to ask *you* — "run this command?", "which file did you mean?" — the
+confirmation belongs to the agent's own terminal UI. The plugin mirrors that
+terminal into a float; you press the same keys there that you would in the
+pane, and the agent receives the answer directly. There is no separate prompt
+card, no answer file, and no key-to-answer translation to guess wrong.
 
-The agent posts a request over the same bridge and waits (`docs/rpc-extension-ui.md`
-calls the shape an `extension_ui_request`; this module speaks it unchanged, so an
-ACP/RPC client could drive the same card later):
+A blocking prompt is detected as `blocked` (for `pi`, its `ui_prompt_start` /
+`ui_prompt_end` events; for rex, OSC 7501; otherwise the terminal state or a
+backend hook). The sidebar and statusline show it. `<CR>` in the dashboard opens
+the terminal mirror — the agent stays in its own session/pane, the float is a
+second display, and it closes itself when the agent leaves `blocked`. `q` /
+`<C-q>` closes the float without answering.
 
-```json
-{"action":"prompt","id":"a1","method":"select","title":"Run it?",
- "message":"rm -rf build/","options":["Allow","Block"],"key":"pi:4123",
- "timeout":120000}
-```
-
-Neovim renders a card with the same keys the agent's own UI would use — `1`–`9`
-pick an option, `<CR>` submits the line under the cursor, `i` types a free-form
-answer, `x` cancels (the agent falls back to its own terminal prompt, it is never
-guessed for), `q` hides it without answering. `:AskAgentAnswer [text]` reopens the
-card or answers it directly.
-
-The answer is the contract: one JSON file per request, written atomically to
-`<cache>/ask-agent/answers/<id>.json` and polled by the agent.
-
-Two agents cannot poll a file: those whose dialog lives in their own terminal
-(`herdr`, `tmux`) have no request object to post. For them the card is built on
-Neovim's side instead — `p` in the dashboard, or `:AskAgentAnswer` when nothing is
-pending — and the answer is typed into the pane: a confirm is `y`/`n`, a select is
-its index, free text is pasted and entered. `herdr agent send-keys` can only press
-keys, so a text answer is refused there rather than half-typed into an approval
-prompt. A backend implements this as `respond(target, id, answer)`; when there is
-no such hook the card refuses to open, because an answer nobody receives is worse
-than no card.
+`view.auto_view = true` opens the mirror by itself the moment an agent becomes
+blocked, and closes it once the agent leaves `blocked`. Default is `false`: the
+notification tells you who needs you, and you open the mirror yourself.
 
 Guarantees worth relying on:
 
-- **Idempotent by `id`** — a retried request (socket reconnect, extension reload)
-  returns the current status and its answer instead of a second card.
-- **Answered once** — a second answer is refused, not delivered again.
-- **Never answered late** — when the request carries a `timeout`, the agent resolves
-  itself with a default; the card just disappears `2s` later and writes nothing, so
-  the two can never disagree about who answered.
-- **Nothing left hanging** — `VimLeavePre` answers everything still open with
-  `{cancelled:true}`, so closing Neovim never strands an agent.
-- **No notification noise** — a rendered card supersedes the "is waiting for you"
-  notification for that agent.
+- **The agent's own UI decides** — the prompt, its options and its keys are the
+  terminal's, never reconstructed from a message.
+- **One mirror per agent** — opening again focuses the existing float.
+- **No stale float** — the mirror closes when the agent exits or is no longer
+  blocked (including an automatic mirror opened by `auto_view`).
+- **Nothing injected** — the plugin never types an answer for you; closing the
+  float is not an answer.
 
-For `pi`, [`extensions/nvim-context.ts`](extensions/nvim-context.ts) uses the same card as
-a permission gate: a destructive `bash` call (`rm -rf`, `git reset --hard`, `sudo`,
-`curl … | sh`, `DROP TABLE`, …) asks you first and is blocked when you say no.
-It deliberately does *not* expose the card as a tool the agent can call to ask
-questions — questions belong in the conversation, not on a card that hides the
-context that made them necessary. `ASK_AGENT_PERM=off` turns the gate off;
-without Neovim, and outside the TUI, it fails open rather than blocking work
-nobody can approve.
+For `pi`, [`extensions/nvim-context.ts`](extensions/nvim-context.ts) still gates
+destructive `bash` calls (`rm -rf`, `git reset --hard`, `sudo`, `curl … | sh`,
+`DROP TABLE`, …) with pi's own TUI confirmation dialog. When it opens, pi writes
+`waiting` to the registry, the agent shows as `blocked`, and you confirm in the
+terminal mirror (opened with `<CR>` or automatically with `auto_view`).
+`ASK_AGENT_PERM=off` turns the gate off; outside the TUI it fails open rather
+than blocking work nobody can approve.
 
 ## API
 
@@ -1026,7 +1010,7 @@ ask.generic                   -- tmux backend factory; also
                               -- generic.state_file(dir, opts), generic.slug(s)
 ask.register(mod)             -- register a backend at runtime
 ask.register_layout(mod)      -- register a layout adapter at runtime
-ask.view(target, opts)        -- show an agent in a viewer float ({ readonly })
+ask.view(target, opts)        -- show an agent in a viewer float ({ readonly, close_on_unblocked })
 ask.register_view(mod)        -- register a viewer provider (rex/tmux/herdr built in)
 ask.views()                   -- registered providers, highest priority first
 ```
@@ -1116,12 +1100,12 @@ Where an observation came from is kept as `rec.source` — `rex` (the agent repo
 itself), `probe` (the backend's own hook/pane probe), or `heuristic` (nobody said
 "done", the turn simply stopped looking busy; the sidebar labels those `inferred`).
 
-A blocked agent is reported, never answered from Neovim: the sidebar and statusline
-show `blocked` (with the agent's own message) and `<CR>` brings its terminal window
-to the front. Permission prompts, choices and passwords are answered in that
-terminal — the protocol carries no structured options, so injecting text would be
-a guess. (The permission gate routed through the nvim bridge is answered in a card
-instead; the TUI prompts pi raises itself stay in its terminal.)
+A blocked agent is reported and confirmed in its own terminal UI: the sidebar and
+statusline show `blocked` (with the agent's own message), `<CR>` opens a terminal
+mirror float (and closes it when the agent leaves `blocked`), and
+`view.auto_view = true` opens that mirror automatically and closes it once the
+agent is unblocked. Permission prompts, choices and passwords are answered inside
+that mirror — the plugin never guesses or injects an answer on your behalf.
 
 Journal: the tasks and unread marks are written to
 `stdpath("cache")/ask-agent/journal.json` (1 s debounce, tasks older than a week
@@ -1293,8 +1277,7 @@ instead of flashing a float that closes itself again.
 
 | Key | On an agent | On a task |
 | --- | --- | --- |
-| `<CR>` | show it in a viewer float (a blocked agent that asked over the bridge opens its card instead) | jump to the anchor of a task another tool dispatched; open the agent for a turn of your own |
-| `p` | reply to what it is asking: its card, or keys typed into its own pane | |
+| `<CR>` | show it in a viewer float (a blocked agent opens its confirmation mirror, which closes when unblocked) | jump to the anchor of a task another tool dispatched; open the agent for a turn of your own |
 | `J` | jump out to the agent's own window (rex/tmux) | jump out to its agent's window |
 | `s` / `S` | send / flush every queued question routed to it | |
 | `a` / `d` | acknowledge / dismiss | delete the queued question |

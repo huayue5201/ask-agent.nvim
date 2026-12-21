@@ -34,6 +34,10 @@ local M = {}
 ---Suppress "finished"/"needs you" notifications (setup({ state_notify = false })).
 M.notify = true
 
+---Optional `fun(rec): boolean` invoked when an agent becomes blocked.
+---Returning true means a viewer was opened, so the blocked notification is skipped.
+M.auto_view = nil
+
 local agents, order = {}, {}
 local listeners = {}
 local timer, refreshing = nil, false
@@ -336,16 +340,16 @@ end
 
 ---@param rec table
 local function notify_change(rec)
+	if rec.state == "blocked" and M.auto_view then
+		local ok, opened = pcall(M.auto_view, rec)
+		if ok and opened then
+			return
+		end
+	end
 	if not M.notify then
 		return
 	end
 	if rec.state == "blocked" then
-		-- A rendered card supersedes the notification: the question is already on
-		-- screen, and interrupting a user who is looking at it only makes noise.
-		local okp, prompt = pcall(require, "ask_agent.prompt")
-		if okp and prompt.count(rec.key) > 0 then
-			return
-		end
 		local key = (rec.kind and M.messages[rec.kind] ~= nil) and rec.kind or "blocked"
 		announce(rec, key, { kind = rec.kind or "", state = rec.state })
 	elseif rec.state == "done" then

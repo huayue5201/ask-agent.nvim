@@ -264,7 +264,14 @@ local function watch(rec)
 			return
 		end
 		restyle(rec, r.state)
-		if r.gone then
+		if rec.close_on_unblocked and r.state ~= "blocked" then
+			local win = rec.win
+			vim.schedule(function()
+				if active[win] == rec then
+					M.close(win)
+				end
+			end)
+		elseif r.gone then
 			-- never close from inside the emit loop: unsubscribing there would
 			-- skip the next listener
 			local win = rec.win
@@ -283,7 +290,7 @@ end
 ---provider knows the target or the host command fails. A viewer already open for
 ---the same agent is focused instead of being duplicated.
 ---@param target table
----@param opts { readonly?: boolean, width?: number, height?: number, key?: string }|nil
+---@param opts { readonly?: boolean, width?: number, height?: number, key?: string, close_on_unblocked?: boolean }|nil
 ---@return boolean ok, string|nil err
 function M.open(target, opts)
 	opts = opts or {}
@@ -350,6 +357,7 @@ function M.open(target, opts)
 		width = width,
 		clipped = clipped,
 		note = spec.note,
+		close_on_unblocked = opts.close_on_unblocked == true,
 	}
 	local buf = vim.api.nvim_create_buf(false, true)
 	rec.win = vim.api.nvim_open_win(buf, true, {

@@ -150,9 +150,36 @@ function M.install(deps)
 		}, function(item)
 			if item then
 				api.pin(tostring(item.id))
+				if item.needs_session then
+					local ok, deck = pcall(require, "ask_agent.backends.deck")
+					if ok and deck.choose then
+						deck.choose(vim.fn.getcwd(), function(chosen, err)
+							if chosen then
+								notify.notify("[ask_agent] StudyDeck → " .. chosen.label, vim.log.levels.INFO)
+							elseif err then
+								notify.notify("[ask_agent] " .. err, vim.log.levels.WARN)
+							end
+						end)
+					end
+				end
 			end
 		end)
 	end, { nargs = "?", bang = true, desc = "Ask agent: pin or clear the target used for sending" })
+
+	vim.api.nvim_create_user_command("AskAgentDeckTarget", function()
+		local ok, deck = pcall(require, "ask_agent.backends.deck")
+		if not ok or not deck.choose then
+			notify.notify("[ask_agent] StudyDeck backend is not available", vim.log.levels.WARN)
+			return
+		end
+		deck.choose(vim.fn.getcwd(), function(chosen, err)
+			if chosen then
+				notify.notify("[ask_agent] StudyDeck → " .. chosen.label, vim.log.levels.INFO)
+			elseif err then
+				notify.notify("[ask_agent] " .. err, vim.log.levels.WARN)
+			end
+		end)
+	end, { desc = "Ask agent: choose the StudyDeck project/conversation for this cwd" })
 
 	vim.api.nvim_create_user_command("AskAgentRename", function(args)
 		local items = api.targets()
