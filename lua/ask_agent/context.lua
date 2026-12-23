@@ -91,21 +91,31 @@ local function branch_of(root)
 	return name
 end
 
----Diagnostics sitting on `line` (error/warn only, at most three).
+---Diagnostics sitting on `line` … `to_line` (error/warn only, at most three).
 ---@param buf integer
 ---@param line integer
+---@param to_line integer|nil
 ---@return table[]|nil
-function M.diagnostics(buf, line)
-	local ok, list = pcall(vim.diagnostic.get, buf, { lnum = line - 1 })
+function M.diagnostics(buf, line, to_line)
+	local first = line or 1
+	local last = math.max(first, to_line or first)
+	local ok, list = pcall(vim.diagnostic.get, buf)
 	if not ok or type(list) ~= "table" then
 		return nil
 	end
 	local SEV = { "error", "warn", "info", "hint" }
 	local out = {}
 	for _, d in ipairs(list) do
-		if type(d.severity) == "number" and d.severity <= vim.diagnostic.severity.WARN and #out < 3 then
+		local lnum = d.lnum or (first - 1)
+		if
+			type(d.severity) == "number"
+			and d.severity <= vim.diagnostic.severity.WARN
+			and lnum + 1 >= first
+			and lnum + 1 <= last
+			and #out < 3
+		then
 			out[#out + 1] = {
-				line = (d.lnum or (line - 1)) + 1,
+				line = lnum + 1,
 				severity = SEV[d.severity] or "info",
 				source = d.source,
 				message = ((d.message or ""):gsub("\n.*", "")),
@@ -145,8 +155,56 @@ function M.snippet(a, force)
 	}
 end
 
+-- Pending visual mode (`mode()` while the mapping runs) → selection shape.
+local VISUAL_KIND = { v = "char", V = "line", ["\22"] = "block" }
+
+---Slice `line` between 1-based byte columns `c1`..`c2` (inclusive; `c2 = nil`
+---means to the end of the line).
+---@param line string
+---@param c1 integer
+---@param c2 integer|nil
+---@return string
+local function slice_cols(line, c1, c2)
+	local ok, out = pcall(function()
+		local from = vim.fn.charidx(line, math.max(c1, 1) - 1)
+		if not c2 or c2 > #line then
+			return vim.fn.strcharpart(line, from)
+		end
+		local to = vim.fn.charidx(line, c2 - 1)
+		return vim.fn.strcharpart(line, from, to - from + 1)
+	end)
+	if ok and type(out) == "string" then
+		return out
+	end
+	return c2 and line:sub(c1, c2) or line:sub(c1)
+end
+
+---Cut the selected lines down to the selected shape: charwise/blockwise keep
+---columns, linewise keeps whole lines.
+---@param lines string[]
+---@param kind string
+---@param sc integer
+---@param ec integer
+---@return string[]
+local function shape_lines(lines, kind, sc, ec)
+	if kind == "line" then
+		return lines
+	end
+	local out = {}
+	for i, line in ipairs(lines) do
+		if kind == "block" then
+			out[i] = slice_cols(line, sc, ec)
+		else
+			out[i] = slice_cols(line, (i == 1) and sc or 1, (i == #lines) and ec or nil)
+		end
+	end
+	return out
+end
+
 ---Capture the anchor. With visual=true it uses the current visual selection
----(reading getpos("v")/(".") live rather than relying on '< '>).
+---(reading getpos("v")/(".") live rather than relying on '< '>), but only while
+---a visual mode is actually active: outside one getpos("v") still reports a
+---stale position, so there is no selection to capture.
 ---@param visual boolean|nil
 ---@return table anchor
 function M.capture(visual)
@@ -190,22 +248,42 @@ function M.capture(visual)
 			a.rel = abs:sub(#root + 2)
 		end
 	end
-	if visual then
+	local kind = visual and VISUAL_KIND[vim.fn.mode()] or nil
+	if kind then
 		local s, e = vim.fn.getpos("v"), vim.fn.getpos(".")
 		local sl, el = math.min(s[2], e[2]), math.max(s[2], e[2])
 		if sl > 0 and el > 0 then
 			local lines = vim.api.nvim_buf_get_lines(buf, sl - 1, el, false)
-			local clip = M.clip_selection(lines)
+			-- Byte columns of the two endpoints (1-based). Swap them when the
+			-- selection was made backwards.
+			local sc, ec = s[3], e[3]
+			if s[2] > e[2] or (s[2] == e[2] and sc > ec) then
+				sc, ec = ec, sc
+			end
+			sc, ec = math.min(sc, ec), math.max(sc, ec)
+			if kind == "char" and #lines > 0 then
+				-- In visual mode the cursor may sit one byte past the last char.
+				sc = math.min(sc, math.max(#lines[1], 1))
+				ec = math.min(ec, math.max(#lines[#lines], 1))
+			end
+			local shaped = shape_lines(lines, kind, sc, ec)
+			local clip = M.clip_selection(shaped)
 			a.visual = {
+				mode = kind,
 				start_line = sl,
 				end_line = el,
+				start_col = kind ~= "line" and sc or nil,
+				end_col = kind ~= "line" and ec or nil,
 				lines = clip.lines,
 				clipped = clip.clipped or nil,
 			}
 			a.line = sl
+			if a.visual.start_col then
+				a.col = a.visual.start_col
+			end
 		end
 	end
-	a.diagnostics = M.diagnostics(buf, a.line)
+	a.diagnostics = M.diagnostics(buf, a.line, a.visual and a.visual.end_line or nil)
 	a.context = M.snippet(a)
 	return a
 end
@@ -259,7 +337,19 @@ function M.describe(a)
 		table.insert(bits, "diff snapshot")
 	end
 	if a.visual then
-		table.insert(bits, ("selection %d-%d"):format(a.visual.start_line, a.visual.end_line))
+		if a.visual.start_col then
+			table.insert(
+				bits,
+				("selection %d:%d-%d:%d"):format(
+					a.visual.start_line,
+					a.visual.start_col,
+					a.visual.end_line,
+					a.visual.end_col
+				)
+			)
+		else
+			table.insert(bits, ("selection %d-%d"):format(a.visual.start_line, a.visual.end_line))
+		end
 	end
 	if a.modified then
 		table.insert(bits, "unsaved")

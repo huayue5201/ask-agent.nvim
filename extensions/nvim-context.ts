@@ -63,8 +63,24 @@ type AnchorPayload = {
 	col?: number;
 	filetype?: string;
 	modified?: boolean;
-	visual?: { start_line: number; end_line: number; lines?: string[]; clipped?: boolean };
-	selection?: { start_line: number; end_line: number; lines?: string[]; clipped?: boolean };
+	visual?: {
+		mode?: string;
+		start_line: number;
+		end_line: number;
+		start_col?: number;
+		end_col?: number;
+		lines?: string[];
+		clipped?: boolean;
+	};
+	selection?: {
+		mode?: string;
+		start_line: number;
+		end_line: number;
+		start_col?: number;
+		end_col?: number;
+		lines?: string[];
+		clipped?: boolean;
+	};
 	context?: { start_line: number; end_line: number; lines?: string[]; clipped?: boolean };
 	diagnostics?: { line?: number; severity?: string; source?: string; message?: string }[];
 	/** 项目概览摘要（project-overview.nvim 提供），"这是什么项目" */
@@ -138,7 +154,11 @@ function renderBlock(a: AnchorPayload): string {
 	}
 	const sel = a.visual ?? a.selection;
 	if (sel && (sel.lines?.length ?? 0) > 0) {
-		out.push(`selection ${sel.start_line}-${sel.end_line}${sel.clipped ? " (clipped)" : ""}:`);
+		const range =
+			sel.start_col != null
+				? `${sel.start_line}:${sel.start_col}-${sel.end_line}:${sel.end_col}`
+				: `${sel.start_line}-${sel.end_line}`;
+		out.push(`selection ${range}${sel.clipped ? " (clipped)" : ""}:`);
 		out.push("```" + fence, ...(sel.lines ?? []), "```");
 	}
 	out.push("</nvim-context>");

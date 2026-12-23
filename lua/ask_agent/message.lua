@@ -103,7 +103,18 @@ function M.block(anchor)
 	end
 	if a.visual then
 		local clipped = a.visual.clipped and " (clipped)" or ""
-		table.insert(out, ("selection %d-%d%s:"):format(a.visual.start_line, a.visual.end_line, clipped))
+		local range
+		if a.visual.start_col then
+			range = ("%d:%d-%d:%d"):format(
+				a.visual.start_line,
+				a.visual.start_col,
+				a.visual.end_line,
+				a.visual.end_col
+			)
+		else
+			range = ("%d-%d"):format(a.visual.start_line, a.visual.end_line)
+		end
+		table.insert(out, ("selection %s%s:"):format(range, clipped))
 		table.insert(out, "```" .. (a.filetype or ""))
 		vim.list_extend(out, a.visual.lines or {})
 		table.insert(out, "```")

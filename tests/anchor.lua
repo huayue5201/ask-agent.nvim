@@ -186,4 +186,85 @@ eq(lean.line, with_diag.line, "but keeps the line")
 eq(lean.path, with_diag.path, "the path")
 eq(lean.root, with_diag.root, "and the repository identity")
 
+-- 10. visual selections keep their shape and columns, and only count while a
+-- visual mode is actually active
+vim.cmd("enew!")
+local showmode = vim.o.showmode
+vim.o.showmode = false
+vim.api.nvim_buf_set_lines(0, 0, -1, false, {
+	"alpha beta gamma",
+	"中文abc xyz",
+	"zeta eta",
+	"omega",
+})
+vim.bo.modified = false
+local seen
+vim.keymap.set("v", "<F6>", function()
+	seen = context.capture(true)
+end)
+local function visual_capture(keys)
+	seen = nil
+	vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>" .. keys .. "<F6>", true, false, true), "x", false)
+	assert(seen, "selection was captured for " .. keys)
+	return seen
+end
+
+eq(context.capture(true).visual, nil, "outside visual mode there is no selection even with visual=true")
+
+local sel = visual_capture("gg0wve")
+eq(sel.visual.mode, "char", "a charwise selection is recorded as char")
+eq(sel.visual.start_line, 1, "start line")
+eq(sel.visual.start_col, 7, "start col")
+eq(sel.visual.end_col, 10, "end col")
+eq(sel.visual.lines[1], "beta", "only the selected chars are sent")
+eq(sel.line, 1, "the anchor line is the selection start")
+eq(sel.col, 7, "the anchor col is the selection start col")
+local sel_text = message.render(sel, "q")
+assert(sel_text:find("selection 1:7-1:10:", 1, true), "the header carries line and col range:\n" .. sel_text)
+
+local back = visual_capture("gg0wveo")
+eq(back.visual.start_col, 7, "a backwards (swapped) selection has the same start col")
+eq(back.visual.end_col, 10, "and end col")
+eq(back.visual.lines[1], "beta", "and the same text")
+
+local mb = visual_capture("ggj0v2l")
+eq(mb.visual.start_col, 1, "multibyte start col")
+eq(mb.visual.end_col, 7, "multibyte end col")
+eq(mb.visual.lines[1], "中文a", "multibyte columns are sliced by character")
+
+local line = visual_capture("ggVj")
+eq(line.visual.mode, "line", "a linewise selection is recorded as line")
+eq(line.visual.start_col, nil, "linewise selections carry no columns")
+eq(#line.visual.lines, 2, "and whole lines")
+assert(message.render(line, "q"):find("selection 1-2:", 1, true), "linewise header keeps the old line range")
+
+local block = visual_capture("gg0<C-v>jl")
+eq(block.visual.mode, "block", "a blockwise selection is recorded as block")
+eq(block.visual.lines[1], "alph", "block rows keep only the selected columns")
+eq(block.visual.lines[2], "中文", "and respect multibyte chars")
+
+local multi = visual_capture("gg0wvejj")
+eq(multi.visual.end_line, 3, "multiline selection end line")
+eq(multi.visual.end_col, 8, "end col is clamped to the last char (not past EOL)")
+eq(multi.visual.lines[1], "beta gamma", "first line runs to EOL")
+eq(multi.visual.lines[2], "中文abc xyz", "middle lines stay whole")
+eq(multi.visual.lines[3], "zeta eta", "last line runs to the cursor")
+
+local ns2 = vim.api.nvim_create_namespace("anchor-visual-test")
+vim.diagnostic.set(ns2, 0, {
+	{ lnum = 0, col = 0, severity = vim.diagnostic.severity.ERROR, message = "e1", source = "test-ls" },
+	{ lnum = 1, col = 0, severity = vim.diagnostic.severity.ERROR, message = "e2", source = "test-ls" },
+	{ lnum = 3, col = 0, severity = vim.diagnostic.severity.ERROR, message = "e4", source = "test-ls" },
+})
+local with_range = visual_capture("ggVjjj")
+local lines = {}
+for _, d in ipairs(with_range.diagnostics or {}) do
+	lines[#lines + 1] = d.line
+end
+eq(table.concat(lines, ","), "1,2,4", "diagnostics cover the whole selection range")
+vim.diagnostic.reset(ns2, 0)
+
+vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "x", false)
+vim.o.showmode = showmode
+vim.keymap.del("v", "<F6>")
 print("OK")
