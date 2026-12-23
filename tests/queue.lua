@@ -87,4 +87,20 @@ targets = { instance("a") }
 assert(ask.batch_send())
 assert(#sent == 3 and queue.count() == 0, "everything sent")
 
+-- a blocked target pauses the batch: the entry stays queued and nothing is sent
+local q = queue.add({ buf = buf, line = 1, path = "f.lua", cwd = cwd }, "q4")
+queue.route(q.id, { backend = "fake", id = "a", ts = 1, name = "alpha" })
+local st = require("ask_agent.state")
+local orig_get = st.get
+st.get = function(key)
+	if key == "fake:a" then
+		return { state = "blocked", kind = "permission" }
+	end
+end
+assert(ask.batch_send())
+assert(#sent == 3 and queue.count() == 1, "blocked target keeps the entry queued")
+st.get = orig_get
+assert(ask.batch_send())
+assert(#sent == 4 and queue.count() == 0, "unblocked target sends again")
+
 print("QUEUE OK")

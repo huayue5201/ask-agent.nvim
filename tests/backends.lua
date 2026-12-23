@@ -76,6 +76,28 @@ end)()
 assert(#panes == 1 and panes[1].pane == "%1", "tmux_panes should filter by predicate")
 assert(#g.tmux_panes_by_cmd("claude")() == 1, "tmux_panes_by_cmd fixture sanity")
 
+-- 2b. sending while the agent is blocked (state layer says so) is refused: pasting
+-- into a permission dialog would pick an option instead of asking a question
+local st_mod = require("ask_agent.state")
+local orig_get = st_mod.get
+local pasted = false
+vim.system = function(cmd, o)
+	if cmd[2] == "paste-buffer" then
+		pasted = true
+	end
+	return { wait = function()
+		return { code = 0, stdout = "0\tclaude", stderr = "" }
+	end }
+end
+st_mod.get = function(key)
+	if key == "claude:1" then
+		return { state = "blocked", kind = "permission" }
+	end
+end
+local oks, errs = be.send(t2, "hello")
+assert(not oks and tostring(errs):find("blocked", 1, true), "blocked send must be refused: " .. tostring(errs))
+assert(not pasted, "nothing may be pasted into a blocked pane")
+st_mod.get = orig_get
 vim.system = orig_system
 
 -- 4. a 12-line hand-written backend is enough: registered, probed, picked

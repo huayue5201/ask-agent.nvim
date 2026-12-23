@@ -236,7 +236,13 @@ local function tasks_of(rec, queued)
 	queued = queued or {}
 	local out = {}
 	for _, entry in ipairs(queued[rec.key] or {}) do
-		out[#out + 1] = { kind = "queued", entry = entry, ts = 0, index = entry.index }
+		out[#out + 1] = {
+			kind = "queued",
+			entry = entry,
+			ts = 0,
+			index = entry.index,
+			blocked = rec.state == "blocked",
+		}
 	end
 	for _, task in ipairs(rec.tasks or {}) do
 		out[#out + 1] = { kind = task.status, task = task, ts = task.ts }
@@ -354,6 +360,10 @@ local function task_line(node, L, now, i, n, run)
 	local glyph, text, word, hl
 	if node.kind == "queued" then
 		glyph, text, word, hl = icons.ui("task", "queued"), node.entry.prompt, TASK_SHORT.queued, TASK_HL.queued
+		if node.blocked then
+			-- this agent is sitting on a dialog: the batch is paused until it clears
+			word, hl = "blocked", "DiagnosticWarn"
+		end
 	else
 		local task = node.task
 		glyph = node.kind == "running" and icons.spin(frame)
@@ -796,6 +806,11 @@ local function open_node(node)
 		return
 	end
 	if node.kind == "agent" then
+		view_agent(node.rec)
+		return
+	end
+	if node.rec and node.rec.state == "blocked" then
+		-- the dialog is what needs an answer, wherever in the tree the cursor is
 		view_agent(node.rec)
 		return
 	end

@@ -123,7 +123,27 @@ function M.tmux(opts)
 		return { running = true, detail = cmd ~= "" and cmd or nil }
 	end
 
+	---A blocked agent (a permission/approval dialog or a question prompt) is showing a
+	---modal UI in its pane: pasting a question there would pick an option instead.
+	---Refuse, like the herdr backend does, and leave the question with the caller.
+	---@param target table
+	---@return string|nil reason
+	local function blocked_reason(target)
+		local ok, state = pcall(require, "ask_agent.state")
+		if ok and type(state) == "table" and type(state.get) == "function" then
+			local rec = state.get(("%s:%s"):format(id, tostring(target.id)))
+			if rec and rec.state == "blocked" then
+				return "the agent is blocked: clear its dialog first"
+			end
+		end
+		return nil
+	end
+
 	function backend.send(target, text)
+		local why = blocked_reason(target)
+		if why then
+			return false, why
+		end
 		local buffer = ("ai-ask-%s"):format(id)
 		local ok, err = tmux({ "load-buffer", "-b", buffer, "-" }, text)
 		if not ok then

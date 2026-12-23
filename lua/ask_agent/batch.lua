@@ -68,11 +68,36 @@ local function resolve_route(route)
 	return nil, nil, ("%s is not running"):format(route.name or route.id)
 end
 
+---A blocked target cannot take questions: they would be typed into its dialog.
+---@return string|nil reason
+local function blocked_reason(mod, target)
+	local ok, state = pcall(require, "ask_agent.state")
+	if ok and type(state) == "table" and type(state.get) == "function" then
+		local rec = state.get(("%s:%s"):format(mod.id, tostring(target.id)))
+		if rec and rec.state == "blocked" then
+			return "the agent is blocked: clear its dialog first"
+		end
+	end
+	return nil
+end
+
 ---Send one group of entries to one target, dropping the ones that went out.
 ---@param mod table backend
 ---@param target table
 ---@param entries table[]
 local function deliver_one(mod, target, entries)
+	local why = blocked_reason(mod, target)
+	if why then
+		local indices = {}
+		for _, entry in ipairs(entries) do
+			indices[#indices + 1] = "#" .. entry.index
+		end
+		notify.notify(
+			("[ask_agent] Kept %s queued: %s"):format(table.concat(indices, ", "), why),
+			vim.log.levels.WARN
+		)
+		return
+	end
 	local sent, failed = 0, {}
 	for _, entry in ipairs(entries) do
 		local index = entry.index
@@ -282,7 +307,7 @@ function M.list()
 			elseif action == "delete" then
 				queue.remove(entry.id)
 				notify.notify(
-					("[ask_agent] Deleted queued question #%d (:AskAgentBatchUndo restores it)"):format(entry.index),
+					("[ask_agent] Deleted queued question #%d (ask.batch_undo() restores it)"):format(entry.index),
 					vim.log.levels.INFO
 				)
 			end
@@ -313,7 +338,7 @@ function M.delete_query()
 	end
 	local function drop(entry)
 		queue.remove(entry.id)
-		notify.notify(("[ask_agent] Deleted queued question on line %d (:AskAgentBatchUndo restores it)"):format(line))
+		notify.notify(("[ask_agent] Deleted queued question on line %d (ask.batch_undo() restores it)"):format(line))
 	end
 	if #hits == 1 then
 		return drop(hits[1])
@@ -353,7 +378,7 @@ function M.clear()
 	end
 	queue.clear()
 	notify.notify(
-		("[ask_agent] Cleared %d queued question(s) (:AskAgentBatchUndo restores them)"):format(n),
+		("[ask_agent] Cleared %d queued question(s) (ask.batch_undo() restores them)"):format(n),
 		vim.log.levels.INFO
 	)
 end
