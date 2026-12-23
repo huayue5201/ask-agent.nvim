@@ -43,8 +43,9 @@ the same agent is mirrored into a float, terminal mode, `<C-q>` to close.
   a marker + virtual text in the source buffer, then send them all at once or one by one
   (`:AskAgentBatchSend [ids]`). Each question travels with its own anchor.
 - **Per-question routing** — route queue entries to different agent instances
-  (`:AskAgentBatchRoute`); a routed entry's marker shows `[3→reviewer]` in that agent's
-  color, and a batch send delivers each entry to its own agent.
+  (`:AskAgentBatchList` → route to an agent, or `ask.batch_route()`); a routed entry's
+  marker shows `[3→reviewer]` in that agent's color, and a batch send delivers each
+  entry to its own agent.
 - **Commands only, no keymaps** — the plugin never touches your mappings; you bind
   `:AskAgent*` commands however you like.
 - **Anchor capture** — `cwd`, tab, `file:line`, visual selection, `modified`, plus the
@@ -155,28 +156,23 @@ animated spinner and a real `<Tab>` round-trip between the map and the list.
 
 | Command | Description |
 | --- | --- |
-| `:AskAgent [text]` | Ask with the cursor anchor (`:AskAgent` opens the ask window) |
-| `:AskAgentVisual` | Ask with the current visual selection as anchor |
-| `:AskAgentPi` | Ask the `pi` backend explicitly (skips the picker; `aq` already lists every backend) |
+| `:AskAgent [text]` | Ask with the cursor anchor (`:AskAgent` opens the ask window, `[text]` prefills it) |
 | `:AskAgentCancel` | Cancel the running turn (backends that can, e.g. `deck`) |
-| `:AskAgentPicker [map\|list]` | Choose the multi-candidate picker |
 | `:AskAgentTarget [id]` | Pin the target instance (`!` clears) |
-| `:AskAgentDeckTarget` | Choose the StudyDeck project/conversation for this cwd |
 | `:AskAgentRename` | Name an instance (`!` clears the name) |
 | `:AskAgentDashboard` | Sidebar tree: agents + their queued/sent tasks (jump / send / flush / ack) |
-| `:AskAgentBatch` | Queue a question at the cursor instead of sending it now |
-| `:AskAgentBatchVisual` | Queue a question anchored to the selection |
+| `:AskAgentBatch [text]` | Queue a question at the cursor instead of sending it now |
 | `:AskAgentBatchSend [ids]` | Send queued questions (all, or e.g. `3,5-7`) to their agents |
-| `:AskAgentBatchRoute [ids]` | Route queued questions to one agent (`!` clears the route) |
 | `:AskAgentBatchList` | List queued questions (send / route / jump / edit / delete) |
-| `:AskAgentBatchDelete` | Delete the queued question on the cursor line (undoable) |
-| `:AskAgentBatchUndo` | Undo the last delete / clear, restoring markers |
-| `:AskAgentBatchClear` | Drop every queued question (undoable) |
 | `:AskAgentDiff [id\|head]` | Review what changed: newest turn, a turn id, or `head` = whole worktree since HEAD |
-| `:AskAgentSnapshot [id]` | Start (no arg) or close (`last`, a turn id) a manual review interval |
 | `:AskAgentHistory [query]` | Search questions sent before (re-ask / copy / jump / delete) |
 | `:AskAgentPrompt[!] [name]` | Use a prompt template, rendered against the current anchor (`!` = include the selection) |
 | `:AskAgentPromptSave[!] <name>` | Save the selection/current line as a prompt (`!` = project file) |
+
+Visual selection is part of the anchor when the call happens in visual mode — the
+commands above take no separate `Visual` variant; the multi-candidate picker
+default (`map`/`list`) is the `picker` setup option, and `<Tab>` switches between
+them live.
 
 No keymaps are installed: the plugin only defines commands. Map them yourself, e.g.
 
@@ -1478,22 +1474,21 @@ makes the session visible. Failures become warnings.
 
 ## Batch questions
 
-When a question comes up while browsing, `:AskAgentBatch` (or
-`:AskAgentBatchVisual` for a selection) queues it instead of sending: the text goes nowhere yet, and the source line gets a
-`»` sign plus the question as end-of-line virtual text (`[n]` = queue position). Move
-on, queue more. `:AskAgentBatchSend` sends every entry as its own message — each
-keeps the anchor captured when it was queued — and `:AskAgentBatchSend 3,5-7`
-sends only those entries.
+When a question comes up while browsing, `:AskAgentBatch` (called from visual
+mode it includes the selection) queues it instead of sending: the text goes
+nowhere yet, and the source line gets a `»` sign plus the question as end-of-line
+virtual text (`[n]` = queue position). Move on, queue more. `:AskAgentBatchSend`
+sends every entry as its own message — each keeps the anchor captured when it was
+queued — and `:AskAgentBatchSend 3,5-7` sends only those entries.
 
-Entries can be routed to different agents: `:AskAgentBatchRoute 3` (or
-`:AskAgentBatchRoute` for all, `!` to clear) picks a target of any backend
-and tags the marker `[3→claude]` in that instance's
-color. A batch send then groups by route — routed entries go to their own agent, the
-unrouted rest shares one picker — so one queue can be split across several running
-agents. Entries follow buffer edits through
-their extmarks, and `:AskAgentBatchList` sends/routes/jumps/edits/deletes them.
-`:AskAgentBatchDelete` removes the entry on the cursor line; every delete and
-`:AskAgentBatchClear` can be undone with `:AskAgentBatchUndo` (in-memory, last 20
+Entries can be routed to different agents: choose `route to an agent` in
+`:AskAgentBatchList` (or call `ask.batch_route("3")` / `ask.batch_route(nil, { clear = true })`).
+A target of any backend can be picked and the marker is tagged `[3→claude]` in
+that instance's color. A batch send then groups by route — routed entries go to
+their own agent, the unrouted rest shares one picker — so one queue can be split
+across several running agents. Entries follow buffer edits through their
+extmarks, and `:AskAgentBatchList` sends/routes/jumps/edits/deletes them.
+Deletes and clears are undoable with `ask.batch_undo()` (in-memory, last 20
 operations).
 
 ## Change review
@@ -1533,8 +1528,8 @@ the end tree, so a review shows what is actually in the editor — never what wa
 saved. The builtin backend renders committed-to-disk bytes only, since it diffs trees.
 
 Snapshots live in `stdpath("cache")/ask-agent/snapshots.json` (newest 50, 7 days by
-default). `:AskAgentSnapshot` brackets an interval by hand (start, then
-`:AskAgentSnapshot last` to close) for work that never passed through the plugin;
+default). `ask.snapshot()` brackets an interval by hand (start, then
+`ask.snapshot("last")` to close) for work that never passed through the plugin;
 `:AskAgentDiff <id>` reviews any stored turn, and `:AskAgentDiff` with no argument
 reviews the newest one. `ask.turns()` lists what is available.
 

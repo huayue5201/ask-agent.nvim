@@ -24,18 +24,12 @@ ask.setup({
 
 local want = {
 	"AskAgent",
-	"AskAgentVisual",
 	"AskAgentBatch",
-	"AskAgentBatchVisual",
 	"AskAgentBatchSend",
-	"AskAgentBatchRoute",
 	"AskAgentBatchList",
-	"AskAgentBatchDelete",
-	"AskAgentBatchUndo",
-	"AskAgentBatchClear",
 	"AskAgentDashboard",
-	"AskAgentPi",
-	"AskAgentPicker",
+	"AskAgentDiff",
+	"AskAgentCancel",
 	"AskAgentTarget",
 	"AskAgentRename",
 	"AskAgentHistory",
@@ -46,13 +40,32 @@ for _, name in ipairs(want) do
 	assert(vim.fn.exists(":" .. name) == 2, "missing command :" .. name)
 end
 
--- :AskAgentPicker toggles and :AskAgentPicker! is not a thing (no bang)
+-- The trimmed surface: these had commands once and are API/UI-only now.
+local gone = {
+	"AskAgentVisual",
+	"AskAgentBatchVisual",
+	"AskAgentBatchRoute",
+	"AskAgentBatchDelete",
+	"AskAgentBatchUndo",
+	"AskAgentBatchClear",
+	"AskAgentPi",
+	"AskAgentPicker",
+	"AskAgentDeckTarget",
+	"AskAgentSnapshot",
+}
+for _, name in ipairs(gone) do
+	assert(vim.fn.exists(":" .. name) == 0, "command :" .. name .. " should be gone")
+end
+
+-- :AskAgent [text] takes text, so the docs are true.
+local cmds = vim.api.nvim_get_commands({})
+assert(cmds.AskAgent.nargs == "*", "AskAgent must accept [text]")
+
+-- The picker default is a setup option now; the live API still switches it.
 assert(ask.picker() == "map", "default picker")
-vim.cmd("AskAgentPicker list")
-assert(ask.picker() == "list", "picker switches to list")
-vim.cmd("AskAgentPicker")
-assert(ask.picker() == "map", "no argument toggles back")
-vim.cmd("AskAgentPicker nonsense")
-assert(ask.picker() == "map", "invalid picker keeps the old one")
+assert(ask.picker("list") == "list", "picker API switches to list")
+assert(ask.picker() == "list", "picker switched")
+assert(ask.picker("nonsense") == "list", "invalid picker is refused")
+assert(ask.picker() == "list", "invalid picker keeps the old one")
 
 print("COMMANDS OK")

@@ -9,7 +9,7 @@
 -- Two kinds of boundaries, strongest first:
 --   dispatch  we handed the text to the agent → the most precise start we can get
 --   state     the agent reported working→done itself (rex OSC 7501, hook marker)
---   manual    `:AskAgentSnapshot` brackets something we cannot observe
+--   manual    `ask.snapshot()` brackets something we cannot observe
 --
 -- An open record is closed when the agent reports done/idle/error/gone, or lazily
 -- when it is reviewed (a fresh tree is compared without mutating the record, so the

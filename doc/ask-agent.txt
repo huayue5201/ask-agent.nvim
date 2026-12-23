@@ -166,27 +166,19 @@ Only the keys you pass change; everything else keeps its default. A top-level
 
                                                         *:AskAgent*
 :AskAgent [text]        Ask an agent; the cursor position is the anchor.
-                        Without [text] the ask window opens. The picker
-                        offers every backend at once (terminal panes *and*
-                        desktop apps), so there is no backend to switch.
-
-                                                  *:AskAgentVisual*
-:AskAgentVisual         Ask with the visual selection as anchor.
-
-                                                  *:AskAgentPi*
-:AskAgentPi             Ask the `pi` backend explicitly.
+                        Without [text] the ask window opens; [text] prefills it.
+                        Called from visual mode the selection is part of the
+                        anchor. The picker offers every backend at once
+                        (terminal panes *and* desktop apps), so there is no
+                        backend to switch.
 
                                                   *:AskAgentCancel*
 :AskAgentCancel         Cancel the running turn. Only backends that can reach
                         into the agent implement this (`deck`); terminal agents
                         have no such API and report an error.
 
-                                                  *:AskAgentPicker*
-:AskAgentPicker [mode]  Choose how multiple candidates are presented.
-
                                                   *:AskAgentTarget*
 :AskAgentTarget [id]    Pin the target instance (skip matching); `!` clears.
-:AskAgentDeckTarget      Choose the StudyDeck project/conversation for this cwd.
 
                                                   *:AskAgentRename*
 :AskAgentRename         Name an instance; names show up in lists, prompts and
@@ -204,10 +196,9 @@ Only the keys you pass change; everything else keeps its default. A top-level
                         `?` key help, `r` poll now, `q` close.
 
                                                   *:AskAgentBatch*
-:AskAgentBatch          Queue a question at the cursor instead of sending it.
-
-                                                  *:AskAgentBatchVisual*
-:AskAgentBatchVisual    Queue a question anchored to the visual selection.
+:AskAgentBatch [text]   Queue a question at the cursor instead of sending it.
+                        [text] prefills the prompt; in visual mode the
+                        selection is part of the anchor.
 
                                                   *:AskAgentBatchSend*
 :AskAgentBatchSend [ids]
@@ -217,38 +208,18 @@ Only the keys you pass change; everything else keeps its default. A top-level
                         without it every entry is sent. Successful entries leave
                         the queue; failed ones stay for a retry.
 
-                                                  *:AskAgentBatchRoute*
-:AskAgentBatchRoute [ids]
-                        Route queued questions to one target (`ids` as above;
-                        without it every entry). The marker then reads
-                        `[3→name]` in that instance's color, and a batch send
-                        delivers the entry there. `!` clears the route again.
-
                                                   *:AskAgentBatchList*
 :AskAgentBatchList      List queued questions; choose send now, route to an
-                        agent, jump to code, edit or delete.
-
-                                                  *:AskAgentBatchDelete*
-:AskAgentBatchDelete    Delete the queued question(s) on the cursor line (asks
-                        which one when several sit there).
-
-                                                  *:AskAgentBatchUndo*
-:AskAgentBatchUndo      Undo the last delete or clear: put the entries back with
-                        their markers. Entries whose buffer was wiped meanwhile
-                        are skipped.
-
-                                                  *:AskAgentBatchClear*
-:AskAgentBatchClear     Drop every queued question and its marker (undoable).
+                        agent, jump to code, edit or delete. Routing tags the
+                        marker `[3→name]` in that instance's color, and a batch
+                        send delivers the entry there (Lua: `ask.batch_route()`,
+                        undo with `ask.batch_undo()`).
 
                                                   *:AskAgentDiff*
 :AskAgentDiff [id|head] Review what changed in the newest turn, in turn `id`, or
                         with `head` the whole worktree since HEAD. The interval is
                         two git trees captured at the turn boundaries; see
                         |ask-agent-review|.
-
-                                                  *:AskAgentSnapshot*
-:AskAgentSnapshot [id]  Start a manual review interval (no argument); close it
-                        with `last` or the id printed on start.
 
                                                   *:AskAgentHistory*
 :AskAgentHistory [query]
@@ -1006,17 +977,16 @@ drawn in the source buffer as a `»` sign plus end-of-line virtual text, and
 follows buffer edits through its extmark. |:AskAgentBatchSend| sends every entry
 as its own message; |:AskAgentBatchSend| `3,5-7` sends only those.
 
-|:AskAgentBatchRoute| routes entries to a specific agent instance of the current
-backend (any backend, not just the pinned one); the marker shows `[3→name]` in that
-instance's color, so one queue can be split across several running agents: a send
-groups by route, routed entries go to their own agent and the unrouted rest shares
-one picker.
+Routing (`:AskAgentBatchList` → route to an agent, or `ask.batch_route()` from Lua)
+assigns entries to a specific agent instance (any backend, not just the pinned
+one); the marker shows `[3→name]` in that instance's color, so one queue can be
+split across several running agents: a send groups by route, routed entries go to
+their own agent and the unrouted rest shares one picker.
 
 In the ask window: `<C-s>` queues the question, `<Esc>`/`<C-c>` cancels.
-Use |:AskAgentBatchList| to jump to an entry's code, edit its text or delete it,
-or |:AskAgentBatchDelete| to drop the entry under the cursor. Every delete and
-|:AskAgentBatchClear| can be reversed with |:AskAgentBatchUndo| (the last 20
-operations are kept in memory, as is the queue itself — the current session
+Use |:AskAgentBatchList| to jump to an entry's code, edit its text, route it or
+delete it. Deletes and clears can be reversed with `ask.batch_undo()` (the last
+20 operations are kept in memory, as is the queue itself — the current session
 only).
 
 
@@ -1053,9 +1023,9 @@ review shows what is in the editor; the builtin backend diffs trees and
 therefore shows written bytes only.
 
 Snapshots live in `stdpath("cache")/ask-agent/snapshots.json` (newest 50, 7 days
-by default). Use |:AskAgentSnapshot| to bracket work that never passed through
-the plugin, `:AskAgentDiff <id>` to review a stored turn, and `ask.turns()` to
-list them.
+by default). Use `ask.snapshot()` to bracket work that never passed through the
+plugin, `:AskAgentDiff <id>` to review a stored turn, and `ask.turns()` to list
+them.
 
                                                     *ask-agent-changes*
 While the turn is still open the same two trees answer the other question: what

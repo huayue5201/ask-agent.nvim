@@ -15,51 +15,30 @@ function M.install(deps)
 	M.installed = true
 	api = deps.api
 
-	vim.api.nvim_create_user_command("AskAgent", function()
-		api.ask()
-	end, { desc = "Ask agent: open a floating window and send the question with the current anchor" })
-	vim.api.nvim_create_user_command("AskAgentVisual", function()
-		api.ask({ visual = true })
-	end, { desc = "Ask agent: like AskAgent but includes the current selection" })
-	vim.api.nvim_create_user_command("AskAgentBatch", function()
-		api.batch_ask()
-	end, { desc = "Ask agent: queue a question at the cursor instead of sending it now" })
-	vim.api.nvim_create_user_command("AskAgentBatchVisual", function()
-		api.batch_ask({ visual = true })
-	end, { desc = "Ask agent: queue a question anchored to the current selection" })
+	vim.api.nvim_create_user_command("AskAgent", function(args)
+		api.ask({ default = args.args ~= "" and args.args or nil })
+	end, {
+		nargs = "*",
+		desc = "Ask agent: open the ask window (or prefill it with [text]) and send with the current anchor",
+	})
+	vim.api.nvim_create_user_command("AskAgentBatch", function(args)
+		api.batch_ask({ default = args.args ~= "" and args.args or nil })
+	end, {
+		nargs = "*",
+		desc = "Ask agent: queue a question at the cursor instead of sending it now",
+	})
 	vim.api.nvim_create_user_command("AskAgentBatchSend", function(args)
 		api.batch_send({ ids = args.args ~= "" and args.args or nil })
 	end, {
 		nargs = "?",
 		desc = "Ask agent: send queued questions (all, or e.g. 3,5-7) to their agents",
 	})
-	vim.api.nvim_create_user_command("AskAgentBatchRoute", function(args)
-		api.batch_route(args.args ~= "" and args.args or nil, { clear = args.bang })
-	end, {
-		nargs = "?",
-		bang = true,
-		desc = "Ask agent: route queued questions (all, or e.g. 3,5-7) to an agent ('!' clears)",
-	})
 	vim.api.nvim_create_user_command("AskAgentBatchList", function()
 		api.batch_list()
 	end, { desc = "Ask agent: list queued questions (send/route/jump/edit/delete)" })
-	vim.api.nvim_create_user_command("AskAgentBatchDelete", function()
-		api.batch_delete()
-	end, { desc = "Ask agent: delete the queued question on the cursor line (undoable)" })
-	vim.api.nvim_create_user_command("AskAgentBatchUndo", function()
-		api.batch_undo()
-	end, { desc = "Ask agent: undo the last queue delete/clear" })
-	vim.api.nvim_create_user_command("AskAgentBatchClear", function()
-		api.batch_clear()
-	end, { desc = "Ask agent: drop every queued question (undoable)" })
 	vim.api.nvim_create_user_command("AskAgentDashboard", function()
 		api.dashboard()
 	end, { desc = "Ask agent: sidebar - agents with their queued and sent tasks" })
-	vim.api.nvim_create_user_command("AskAgentPi", function()
-		-- documented as "ask pi explicitly": it must not fall back to the current
-		-- backend, or it is just :AskAgent under another name
-		api.ask({ backend = "pi" })
-	end, { desc = "Ask agent: ask the pi backend explicitly" })
 	vim.api.nvim_create_user_command("AskAgentDiff", function(args)
 		local arg = args.args ~= "" and args.args or nil
 		if arg == "head" then
@@ -78,12 +57,6 @@ function M.install(deps)
 		end,
 		desc = "Ask agent: review what an agent changed (last turn, a turn id, or 'head' = since HEAD)",
 	})
-	vim.api.nvim_create_user_command("AskAgentSnapshot", function(args)
-		api.snapshot(args.args ~= "" and args.args or nil)
-	end, {
-		nargs = "?",
-		desc = "Ask agent: start (no arg) or close ('last' / a turn id) a manual review interval",
-	})
 	vim.api.nvim_create_user_command("AskAgentCancel", function()
 		local ok, sent = api.cancel(nil, function(done, err)
 			if done then
@@ -96,23 +69,6 @@ function M.install(deps)
 			notify.notify("[ask_agent] " .. tostring(sent), vim.log.levels.WARN)
 		end
 	end, { desc = "Ask agent: cancel the running turn (backend must support it, e.g. deck)" })
-
-	vim.api.nvim_create_user_command("AskAgentPicker", function(args)
-		local cur = api.picker()
-		local want = args.args ~= "" and args.args or (cur == "map" and "list" or "map")
-		if want ~= "map" and want ~= "list" then
-			notify.notify(("[ask_agent] Picker must be map or list (currently %s)"):format(cur), vim.log.levels.WARN)
-			return
-		end
-		api.picker(want)
-		notify.notify(("[ask_agent] Picker for multiple candidates → %s"):format(want), vim.log.levels.INFO)
-	end, {
-		nargs = "?",
-		complete = function()
-			return { "map", "list" }
-		end,
-		desc = "Ask agent: picker for multiple candidates (map=split map, list=list)",
-	})
 
 	vim.api.nvim_create_user_command("AskAgentTarget", function(args)
 		if args.bang then
@@ -165,21 +121,6 @@ function M.install(deps)
 			end
 		end)
 	end, { nargs = "?", bang = true, desc = "Ask agent: pin or clear the target used for sending" })
-
-	vim.api.nvim_create_user_command("AskAgentDeckTarget", function()
-		local ok, deck = pcall(require, "ask_agent.backends.deck")
-		if not ok or not deck.choose then
-			notify.notify("[ask_agent] StudyDeck backend is not available", vim.log.levels.WARN)
-			return
-		end
-		deck.choose(vim.fn.getcwd(), function(chosen, err)
-			if chosen then
-				notify.notify("[ask_agent] StudyDeck → " .. chosen.label, vim.log.levels.INFO)
-			elseif err then
-				notify.notify("[ask_agent] " .. err, vim.log.levels.WARN)
-			end
-		end)
-	end, { desc = "Ask agent: choose the StudyDeck project/conversation for this cwd" })
 
 	vim.api.nvim_create_user_command("AskAgentRename", function(args)
 		local items = api.targets()

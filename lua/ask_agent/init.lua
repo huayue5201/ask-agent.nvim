@@ -8,7 +8,7 @@
 --   backends/*    only handles "sending the text out": pi uses a unix socket, generic uses tmux/commands
 --   layouts/*     where agent instances sit on screen: rex reads `rex session inspect`, generic
 --                 ships a tmux factory; anything else can be registered from a config
---   map.lua       draws that geometry as a floating map for target selection (:AskAgentPicker map|list)
+--   map.lua       draws that geometry as a floating map for target selection (Tab toggles the list)
 --
 -- Adding a new agent: write lua/ask_agent/backends/<name>.lua implementing { id, label, targets(), send() },
 -- or declare it in setup with the tmux() factory from backends/generic.lua (restriction: delivers to an existing process).
@@ -185,7 +185,7 @@ end
 ---@param target_id string|nil
 ---@return table|nil mod, table|nil target, string|nil err
 local function resolve(id, target_id)
-	-- id = a specific backend (scripted, :AskAgentPi). nil = "whichever agent this is": the pin
+	-- id = a specific backend (scripted, ask({ backend = ... })). nil = "whichever agent this is": the pin
 	-- first, then the target id across every backend, then the fallback backend for bare sends.
 	local mod
 	if id then
@@ -656,7 +656,7 @@ end
 ---@param o { single_direct?: boolean }|nil single_direct: a sole same-cwd candidate
 ---  goes out without opening the picker, even when a picker would normally open
 --- Pick a target for an interactive send. `restrict` limits the candidates to one backend
---- (:AskAgentPi, ask.send({ backend = ... })); nil means every backend takes part, which is what
+--- (ask({ backend = ... }), ask.send({ backend = ... })); nil means every backend takes part, which is what
 --- makes `aq` a multi-agent picker rather than a "switch backend first" dance.
 ---@param restrict table|nil backend module
 ---@param cb fun(target: table|nil)
@@ -1203,6 +1203,7 @@ function M.batch_ask(opts)
 	local anchor = context.capture(opts.visual)
 	ui.input({
 		title = ("Batch %s · %s · %d queued"):format(mod.label, context.describe(anchor), queue.count()),
+		default = opts.default,
 		on_submit = function(prompt)
 			local entry = queue.add(anchor, prompt)
 			notify.notify(
