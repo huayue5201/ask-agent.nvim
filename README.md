@@ -48,6 +48,12 @@ the same agent is mirrored into a float, terminal mode, `<C-q>` to close.
   entry to its own agent.
 - **Commands only, no keymaps** — the plugin never touches your mappings; you bind
   `:AskAgent*` commands however you like.
+- **Works out of the box** — `default = "auto"`: setup registers built-in terminal
+  agents (Claude Code, Codex, OpenCode, Gemini CLI, Aider, Crush) discovered from
+  tmux panes and uses the first available matching instance with no config.
+  Companion files (pi extension, Claude hook) are deployed automatically into
+  existing `~/.pi/agent` / `~/.claude` directories; `:AskAgentHealth` reports and
+  repairs them.
 - **Anchor capture** — `cwd`, tab, `file:line`, visual selection, `modified`, plus the
   code around the line and the diagnostics on it; the agent gets them as a structured
   `<nvim-context>` block (see "What a question carries").
@@ -166,8 +172,10 @@ animated spinner and a real `<Tab>` round-trip between the map and the list.
 | `:AskAgentBatchList` | List queued questions (send / route / jump / edit / delete) |
 | `:AskAgentDiff [id\|head]` | Review what changed: newest turn, a turn id, or `head` = whole worktree since HEAD |
 | `:AskAgentHistory [query]` | Search questions sent before (re-ask / copy / jump / delete) |
+| `:AskAgentNotify [query]` | View recent notifications in full (filter by text or level) |
 | `:AskAgentPrompt[!] [name]` | Use a prompt template, rendered against the current anchor (`!` = include the selection) |
 | `:AskAgentPromptSave[!] <name>` | Save the selection/current line as a prompt (`!` = project file) |
+| `:AskAgentHealth` | Deploy/repair missing companions and open `:checkhealth ask_agent` |
 
 Visual selection is part of the anchor when the call happens in visual mode — the
 commands above take no separate `Visual` variant; the multi-candidate picker
@@ -376,8 +384,10 @@ require("ask_agent").setup({
 	-- (default true; a notification plugin such as nvim-notify keeps its own look)
 	notify_style = true,
 
-	-- make a sound with every notification (default false); the plugin's own
-	-- switches are the mute, so Neovim's default `belloff=all` does not silence it
+	-- allow agent state notifications to sound (default false); user actions
+	-- (rename, pin, cancel, command errors) never ring; per-state sound selects
+	-- which states ring; the plugin's own switches are the mute, so Neovim's
+	-- default `belloff=all` does not silence it
 	notify_sound = false,
 	-- play this instead of the terminal bell (most terminals are silent by default)
 	notify_sound_cmd = { "afplay", "/System/Library/Sounds/Glass.aiff" },
@@ -425,6 +435,11 @@ require("ask_agent").setup({
 
 	-- the 2-column state rail down the left edge (default true; needs 56+)
 	rail = true,
+
+	-- the muted second line under every agent (model · tokens · cost · changes);
+	-- fields can be turned off individually, and details_format(rec) replaces it
+	details = { model = true, tokens = true, cost = true, changes = true },
+	-- details_format = function(rec) return rec.meta and rec.meta.model or "" end,
 
 	-- colours for the rail, the state column and the glyph of each state
 	hl = {
@@ -489,8 +504,12 @@ require("ask_agent").setup({
 	-- persist = { path = ".../journal.json", enabled = false } moves or disables it
 	persist = true,
 
-	-- default backend id
-	default = "pi",
+	-- companion deployment: pi extension + Claude hook go into existing agent dirs,
+	-- idempotently and without clobbering user files; false disables the whole pass
+	integrations = { enabled = true, auto_install = true, pi = true, claude = true },
+
+	-- default backend id: "auto" picks the first available backend with a target
+	default = "auto",
 
 	-- extra backends declared inline (see Backends); they are registered at setup time
 	extra = {},
@@ -655,25 +674,23 @@ both without touching the plugin:
    reproduce (`tr -c '[:alnum:]._-' '_'`).
 
    Claude Code is wired up already: `extensions/claude-ask-agent-state.sh` writes
-   the marker, and these hooks call it —
+   the marker. `setup()` links it to `~/.claude/ask-agent-state.sh` and idempotently
+   merges these hooks into `~/.claude/settings.json` whenever `~/.claude` exists
+   (a `.ask-agent.bak` is written before the first change, existing hooks are kept,
+   user files are never overwritten):
 
-   ```json
-   "hooks": {
-     "UserPromptSubmit": [{ "hooks": [{ "type": "command",
-       "command": "/bin/sh -c '~/.claude/ask-agent-state.sh busy'", "timeout": 5 }] }],
-     "Stop":          [{ "hooks": [{ "type": "command",
-       "command": "/bin/sh -c '~/.claude/ask-agent-state.sh idle'", "timeout": 5 }] }],
-     "SessionStart":  [{ "hooks": [{ "type": "command",
-       "command": "/bin/sh -c '~/.claude/ask-agent-state.sh idle'", "timeout": 5 }] }],
-     "SessionEnd":    [{ "hooks": [{ "type": "command",
-       "command": "/bin/sh -c '~/.claude/ask-agent-state.sh idle'", "timeout": 5 }] }]
-   }
+   ```
+   UserPromptSubmit -> sh ~/.claude/ask-agent-state.sh busy
+   Stop             -> sh ~/.claude/ask-agent-state.sh idle
+   SessionStart     -> sh ~/.claude/ask-agent-state.sh idle
+   SessionEnd       -> sh ~/.claude/ask-agent-state.sh idle
    ```
 
-   Copy the script to `~/.claude/`, add the hooks to `~/.claude/settings.json`, and the
-   picker shows `●` idle, a spinner while busy, and tells you the question will be
-   queued. Same pattern works for any agent with lifecycle hooks (codex/opencode
-   plugins): write `{"busy":true}` on submit, `{"busy":false}` on stop.
+   `integrations = { claude = false }` turns this off; `:AskAgentHealth` retries a
+   missing install and reports conflicts. With the hook in place the picker shows
+   `●` idle, a spinner while busy, and tells you the question will be queued. Same
+   pattern works for any agent with lifecycle hooks (codex/opencode plugins): write
+   `{"busy":true}` on submit, `{"busy":false}` on stop.
 
 2. **Screen scraping** — match on the pane's visible text (`capture-pane`) for a
    spinner or an "esc to interrupt" hint and pass that as `busy`. Zero agent-side
@@ -717,7 +734,7 @@ write the panes function yourself — it only has to return
 backend, the generic factory with a stubbed tmux, hook-written busy markers, and
 the pane helpers.
 
-Bundled backends:
+Bundled backends (registered by `setup()` unless overridden via `extra` or `default`):
 
 - `pi` — reads `~/.cache/pi-agent/ask/<pid>.json` registrations written by the pi
   extension in [`extensions/nvim-context.ts`](extensions/nvim-context.ts), talks to the
@@ -726,14 +743,19 @@ Bundled backends:
   dropping out of the picker.
 - `generic` — the tmux factory above, plus `tmux_panes(match)`,
   `tmux_panes_by_cmd(pattern)` and `state_file(dir, opts)` for hook-written busy markers.
-- `claude` — Claude Code in tmux, busy state read from the marker files its hooks write:
+- `claude` — Claude Code in tmux (command or pane title), busy state read from the
+  marker files its hooks write:
 
   ```lua
   require("ask_agent").setup({ extra = { require("ask_agent.backends.claude").new() } })
   ```
 
   `new()` takes `{ id, label, command (default "claude"), command_pattern, state_dir,
-  field, ttl, keys_after }`. It then shows up in every picker (no switching).
+  field, ttl, keys_after }`. It is registered by default and shows up in every
+  picker (no switching).
+- `tmux_agents` — built-in discovery for `codex`, `opencode`, `gemini`, `aider` and
+  `crush`: any tmux pane whose command or title matches is a target. Registered by
+  default; no setup needed.
 - `herdr` — the agents [herdr](https://herdr.dev) recognizes in its panes, with the
   state herdr already tracks (`idle`, `working`, `blocked`, `done`). Not registered
   by default, because an agent running under herdr is often visible through another
@@ -856,18 +878,16 @@ usually a 30-line file.
 in lists, the ask window title and the "sent" notification. Without a name the
 directory basename is shown instead of `pid 123`, then the agent's title/label.
 
-Names are stored in `<cache>/ask-agent/aliases.json` as a slot per backend +
-real directory, so they survive a restart: a name whose owner is gone is
-inherited by the next instance in that directory, while a name whose owner is
-still running stays with it — renaming one agent never renames the other agents
-sitting in the same directory. Only a slot bound to the same pid + start time is
-reused automatically; a new instance in a crowded directory starts unnamed
-instead of guessing. Duplicate names are numbered (`name ·1`, `name ·2`) so the
-list stays readable. That numbering covers the whole panel, not just one
-directory: two unnamed agents in the same project both fall back to the
-directory name, and an alias can collide with somebody else's default, so a name
-claimed more than once is numbered in list order (it changes only if those
-agents come and go). `:AskAgentRename!` clears the name and its slot.
+Names are stored in `<cache>/ask-agent/aliases.json` per instance (backend +
+instance id, plus its start time when the backend provides one). A name belongs
+to that running instance only: when the process exits its name, tasks and journal
+entry are removed immediately, and a restarted agent starts unnamed. Names are
+never inherited through a directory slot. Duplicate names are numbered
+(`name ·1`, `name ·2`) so the list stays readable. That numbering covers the
+whole panel, not just one directory: two unnamed agents in the same project both
+fall back to the directory name, and an alias can collide with somebody else's
+default, so a name claimed more than once is numbered in list order (it changes
+only if those agents come and go). `:AskAgentRename!` clears the name.
 
 ## RPC bridge (live context for the agent)
 
@@ -899,9 +919,12 @@ end)
 `project` has no implementation on purpose — it depends on the project tooling of the
 host config.
 
-For `pi`, drop [`extensions/nvim-context.ts`](extensions/nvim-context.ts) into
-`~/.pi/agent/extensions/` and restart `pi`; it writes the registration JSON and exposes
-the `state`/`buffer`/`diagnostics`/`quickfix` tools to the agent.
+For `pi`, `setup()` links [`extensions/nvim-context.ts`](extensions/nvim-context.ts) into
+`~/.pi/agent/extensions/` when `~/.pi/agent` exists (idempotent; a user-owned file is
+reported as a conflict and left untouched). Restart `pi` after the first install; the
+extension writes the registration JSON (with protocol version `1`) and exposes the
+`state`/`buffer`/`diagnostics`/`quickfix` tools to the agent. Disable with
+`integrations = { pi = false }` or link it by hand if your pi dir lives elsewhere.
 
 ### MCP server
 
@@ -1172,9 +1195,11 @@ Placeholders: `{backend}`, `{name}` (the instance name), `{msg}` (already prefix
 with `": "`, or empty), `{state}`, `{kind}`, `{was}` (what a vanished agent was
 doing — translate it with `was = { blocked = "在等你", working = "在干活" }` inside
 the same `notify` table). `level` is a `vim.log.levels` key as a string (`"INFO"`, `"WARN"`,
-`"ERROR"`, …). `sound = true` makes a sound for that message alone, and it works whether the
-plugin paints the message itself or a notification UI (nvim-notify, noice,
-snacks) owns it.
+`"ERROR"`, …). `sound = true` marks that state as one that may ring; it only
+actually rings when `notify_sound = true` (the master switch), and it works
+whether the plugin paints the message itself or a notification UI (nvim-notify,
+noice, snacks) owns it. Notifications triggered by your own actions (renaming an
+agent, pinning a target, cancelling a run, command errors) never ring.
 
 Two details decide whether you actually *perceive* a notification, and both
 default to the least intrusive setting:
@@ -1183,15 +1208,18 @@ default to the least intrusive setting:
   does not silence it (`notify_belloff = true` restores the old behaviour). Most
   terminals are silent for a bell anyway, so `notify_sound_cmd` plays a real
   sound instead — on macOS `afplay /System/Library/Sounds/Glass.aiff` is one
-  line of config. `notify_sound = true` sounds *every* notification;
-  `opts.sound` on a single `notify.notify()` call overrides both. With several
+  line of config. `notify_sound = true` allows agent state notifications to
+  sound; each state's `sound = true` picks which ones. `opts.sound` on a single
+  `notify.notify()` call overrides the default for direct callers. With several
   nvims open, the same agent still rings only once: the first instance to see
   the change claims the sound in the cache dir, and a restarted/remaining nvim
   takes the claim over (`notify_dedupe = false` rings per instance).
 - **Visibility.** Without a notification plugin, a message is one line on the
   cmdline, which the next keystroke redraws away. `notify_popup = true` draws a
   card in the top-right corner that stays for `notify_popup_ms` — the same
-  message, still recorded in `:messages`.
+  message, still recorded in `:messages`. Choose a recent notification from
+  `:AskAgentNotify [query]` to read its full, untruncated text in a float
+  (`y` copies it); history keeps the newest 200 notifications in memory.
 
 Note that a turn you type straight into the agent's own terminal is not
 announced: the plugin can only tell that a turn ended for the messages it
@@ -1239,6 +1267,29 @@ each with a count, so a full sidebar scans top-down. `f` still narrows everythin
 to the first section. Below 40 columns the headings go away; below 56 the rail and
 the anchor column go too, leaving name / state / age, which is what fits.
 
+The cursor selects logical rows, not physical lines: `j`/`k` and the arrow keys
+skip the metadata rows, blank lines and group headings, the cursor always snaps
+to the agent's first row, and all rows of an agent share one block highlight. Redraws
+restore the cursor by node identity instead of line number. The terminal cursor
+itself is hidden while the sidebar is focused and your `guicursor` comes back as
+soon as another window takes focus.
+
+Every agent occupies three rows (the root row is omitted when the target has no
+`cwd`): the first carries fold/state/name/age, the muted second row shows the
+agent's root directory (`target.cwd`, `~` folded, prefixed by the
+`icons.ui.folder` glyph), and the muted third row carries
+`backend · model · tokens↑ tokens↓ · cost · live changes` from the backend's
+`probe().meta` (pi writes model + session usage into its registry; deck
+accumulates usage from its SSE `done` events), each part prefixed by its
+`icons.ui.meta` glyph (backend, model, tokens, cost, changes), each field with
+its own highlight group (`AskAgentMetaBackend`, `AskAgentMetaModel`,
+`AskAgentMetaTokens`, `AskAgentMetaCost`, `AskAgentMetaChanges`; all
+overridable). Metadata fields
+that do not fit are dropped in order (changes, then tokens, then the backend
+name while keeping its icon); fields a backend does not provide fall back to
+`backend` (and a blocked message), and every row keeps mapping to the same
+agent for jumps and folds.
+
 Tasks hang off their agent with `│ ├ └` connectors (`tree_lines`) and the rail
 `▌` keeps the agent → tasks block continuous. The path from an agent down to the
 task it is running right now is green and animated as a marching dashed line: one
@@ -1276,7 +1327,7 @@ instead of flashing a float that closes itself again.
 | `<CR>` | show it in a viewer float (a blocked agent opens its confirmation mirror, which closes when unblocked) | jump to the anchor of a task another tool dispatched; open the agent for a turn of your own |
 | `J` | jump out to the agent's own window (rex/tmux) | jump out to its agent's window |
 | `s` / `S` | send / flush every queued question routed to it | |
-| `a` / `d` | acknowledge / dismiss | delete the queued question |
+| `a` / `d` | acknowledge / dismiss the agent | delete the queued task |
 | `C` | cancel its running turn (backends that can, e.g. `deck`) | |
 | `R` | rename (empty restores the directory name) | |
 | `v` | review the whole worktree vs HEAD | review the turn behind that task |
@@ -1300,7 +1351,7 @@ require("ask_agent").setup({
 ```
 
 The defaults follow vim conventions on purpose: `n`/`N` stay free (next match),
-`r` refreshes, `y` yanks, `d` deletes/dismisses, `v` views a diff, `R` renames,
+`r` refreshes, `y` yanks, `d` deletes a queued task / dismisses an agent, `v` views a diff, `R` renames,
 `J` jumps out to the agent's window.
 
 Row layout: fold marker, state glyph, name (padded to the longest name) with the task
@@ -1639,8 +1690,24 @@ a picker offering use / copy / edit / delete. In Lua: `ask.prompt(name)`,
 
 ## Health
 
-`:checkhealth ask_agent` reports the active backend, how many instances it sees, whether
-which layout adapters are usable, which `vim.ui.select` implementation was detected, and where aliases and the bridge registry live.
+`:AskAgentHealth` retries missing companion installs and opens `:checkhealth ask_agent`,
+which reports the active backends and their instances, companion status (pi extension /
+Claude hook: `ok`, `installed`, `conflict`, `missing`, `not_detected`), pi extension
+protocol compatibility, usable layout adapters, the detected `vim.ui.select`
+implementation, and where aliases and the bridge registry live.
+
+## Companion deployment
+
+- **pi extension**: symlinked to `~/.pi/agent/extensions/nvim-context.ts` when that
+  directory exists. The registry entry carries `protocol = 1`; older extensions without
+  the field stay compatible, newer protocol versions trigger a health warning.
+- **Claude Code hook**: symlinked to `~/.claude/ask-agent-state.sh` and its four hooks
+  merged into `~/.claude/settings.json` when `~/.claude` exists (backup:
+  `settings.json.ask-agent.bak`, existing hooks preserved, invalid JSON untouched).
+- **No agent dir, no writes**: machines without pi/Claude are left alone.
+- **Opt out**: `setup({ integrations = false })`, or per component
+  `integrations = { pi = false, claude = false }`; `auto_install = false` reports
+  missing files without creating them.
 
 ## Development
 
@@ -1651,8 +1718,9 @@ stylua --check . # formatting
 
 `tests/run.sh` is what CI runs (`.github/workflows/ci.yml`): each test is a
 standalone Lua file executed with `nvim --headless --clean -l`, so a failure names
-the file and the assertion. Tests never touch your cache: `XDG_CACHE_HOME` points at a
-throwaway temp dir, and the one test that exercises the journal writes it to `/tmp`.
+the file and the assertion. Tests never touch your cache or home: `XDG_CACHE_HOME`,
+`HOME` and `TMUX_TMPDIR` point at throwaway temp dirs (and `TMUX` is unset), so setup's
+companion deployment and tmux discovery cannot see the developer's real environment.
 (It did not always: a send in `tests/pick.lua` wrote the real
 `<cache>/ask-agent/history.json`.)
 

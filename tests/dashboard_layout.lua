@@ -29,10 +29,28 @@ backends.register({
 	end,
 	probe = function(t)
 		if t.id == "a" then
-			return { running = true, state = "blocked", kind = "permission" }
+			return {
+				running = true,
+				state = "blocked",
+				kind = "permission",
+				meta = {
+					model = "anthropic/claude-sonnet-4-5",
+					tokens = { input = 12000, output = 800, cache_read = 300, cache_write = 0 },
+					cost = 0.42,
+				},
+			}
 		end
 		if t.id == "b" then
-			return { running = true, state = "working", msg = "busy" }
+			return {
+				running = true,
+				state = "working",
+				msg = "busy",
+				meta = {
+					model = "openai/gpt-5",
+					tokens = { input = 500, output = 200, cache_read = 0, cache_write = 0 },
+					cost = 0.015,
+				},
+			}
 		end
 		if t.id == "e" then
 			return { running = false, state = "gone" }
@@ -72,41 +90,65 @@ local function render(width)
 end
 
 local expected = {
-	[62] = {
-		"NEEDS YOU  1",
-		"▌ ▾ ⚠ reviewer (1)              perm                       0s",
-		"▌   └─ ⠋ port the parser to the n… sent     parser.lua:41  0s",
-		"",
-		"WORKING  1",
-		"▌ ▾ ⠋ worker (2)                busy                       0s",
-		"▌   ├─ ⠋ run the test suite        sent     run.lua:22     0s",
-		"▌   └─ ◐ explain the rex protocol  queued     x.lua:1",
-		"",
-		"IDLE & DONE  2",
-		"▌ · ● explorer                  idle                       0s",
-		"▌ ▾ ● archivist (1)             idle                       0s",
-		"▌   └─ ✓ update the docs for the … done     api.txt:120    1m",
-	},
-	[40] = {
-		"▾ ⚠ reviewer (1)         perm        0s",
-		"  └─ ⠋ port the parser to … sent     0s",
-		"▾ ⠋ worker (2)           busy        0s",
-		"  ├─ ⠋ run the test suite   sent     0s",
-		"  └─ ◐ explain the rex pro… queued",
-		"· ● explorer             idle        0s",
-		"▾ ● archivist (1)        idle        0s",
-		"  └─ ✓ update the docs for… done     1m",
-	},
-	[26] = {
-		"▾ ⚠ revie… perm        0s",
-		"  └─ ⠋ port … sent     0s",
-		"▾ ⠋ worke… busy        0s",
-		"  ├─ ⠋ run t… sent     0s",
-		"  └─ ◐ expla… queued",
-		"· ● explo… idle        0s",
-		"▾ ● archi… idle        0s",
-		"  └─ ✓ updat… done     1m",
-	},
+  [62] = {
+    "NEEDS YOU  1",
+    "▌ ▾ ⚠ reviewer (1)               perm                      0s",
+    "▌ │ 󰉋 /tmp/layout-a",
+    "▌ │ 󰒋 fake · 󰧑 anthropic/claude-sonnet-4-5 · 󰄉 $0.42",
+    "▌ └─ ⠋ port the parser to the ne… sent      parser.lua:41  0s",
+    "",
+    "WORKING  1",
+    "▌ ▾ ⠋ worker (2)                 busy                      0s",
+    "▌ │ 󰉋 /tmp/layout-b",
+    "▌ │ 󰒋 fake · 󰧑 openai/gpt-5 · 󰏫 500↑ 200↓ · 󰄉 $0.01",
+    "▌ ├─ ⠋ run the test suite         sent      run.lua:22     0s",
+    "▌ └─ ◐ explain the rex protocol   queued      x.lua:1",
+    "",
+    "IDLE & DONE  2",
+    "▌ ▾ ● archivist (1)              idle                      0s",
+    "▌ │ 󰉋 /tmp/layout-d",
+    "▌ │ 󰒋 fake",
+    "▌ └─ ✓ update the docs for the n… done      api.txt:120    1m",
+    "▌ · ● explorer                   idle                      0s",
+    "▌   󰉋 /tmp/layout-c",
+    "▌   󰒋 fake",
+  },
+  [40] = {
+    "▾ ⚠ reviewer (1)          perm       0s",
+    "│ 󰉋 /tmp/layout-a",
+    "│ 󰒋 · 󰧑 anthropic/claude-sonnet-4-5 · …",
+    "└─ ⠋ port the parser to t… sent      0s",
+    "▾ ⠋ worker (2)            busy       0s",
+    "│ 󰉋 /tmp/layout-b",
+    "│ 󰒋 fake · 󰧑 openai/gpt-5 · 󰄉 $0.01",
+    "├─ ⠋ run the test suite    sent      0s",
+    "└─ ◐ explain the rex prot… queued",
+    "▾ ● archivist (1)         idle       0s",
+    "│ 󰉋 /tmp/layout-d",
+    "│ 󰒋 fake",
+    "└─ ✓ update the docs for … done      1m",
+    "· ● explorer              idle       0s",
+    "  󰉋 /tmp/layout-c",
+    "  󰒋 fake",
+  },
+  [26] = {
+    "▾ ⚠ review… perm       0s",
+    "│ 󰉋 /tmp/layout-a",
+    "│ 󰒋 · 󰧑 anthropic/claude…",
+    "└─ ⠋ port t… sent      0s",
+    "▾ ⠋ worker… busy       0s",
+    "│ 󰉋 /tmp/layout-b",
+    "│ 󰒋 · 󰧑 openai/gpt-5 · 󰄉…",
+    "├─ ⠋ run th… sent      0s",
+    "└─ ◐ explai… queued",
+    "▾ ● archiv… idle       0s",
+    "│ 󰉋 /tmp/layout-d",
+    "│ 󰒋 fake",
+    "└─ ✓ update… done      1m",
+    "· ● explor… idle       0s",
+    "  󰉋 /tmp/layout-c",
+    "  󰒋 fake",
+  },
 }
 
 if os.getenv("DUMP") then
@@ -130,8 +172,7 @@ for _, width in ipairs({ 62, 40, 26 }) do
 	end
 end
 
-local ghost = state.get("fake:e")
-assert(ghost and ghost.gone, "the fixture's dead agent is known to the state layer")
+assert(state.get("fake:e") == nil, "a stopped agent is removed from the state layer")
 assert(not table.concat(render(62), "\n"):find("ghost", 1, true), "a stopped agent leaves the panel")
 
 print("DASHBOARD LAYOUT OK")

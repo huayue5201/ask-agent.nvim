@@ -59,7 +59,30 @@ const reg = path.join(dir, `${pid}.json`);
 const sock = path.join(dir, `${pid}.sock`);
 const read = async () => JSON.parse(await readFile(reg, "utf8"));
 
-await fire("session_start", { type: "session_start" }, {});
+await fire(
+	"session_start",
+	{ type: "session_start" },
+	{
+		model: { provider: "anthropic", id: "claude-sonnet-4-5" },
+		sessionManager: {
+			getEntries: () => [
+				{
+					type: "message",
+					message: {
+						role: "assistant",
+						usage: {
+							input: 1000,
+							output: 200,
+							cacheRead: 100,
+							cacheWrite: 0,
+							cost: { input: 0.1, output: 0.05, cacheRead: 0.01, cacheWrite: 0, total: 0.16 },
+						},
+					},
+				},
+			],
+		},
+	},
+);
 await new Promise((r) => setTimeout(r, 50));
 
 // 工具只供上下文（nvim 读态、权限闸门），不提供 agent 主动提问的出口：
@@ -70,6 +93,10 @@ const first = await read();
 assert(first.pid === pid, `pid 不对: ${first.pid}`);
 assert(first.rex?.block === "block:test", `rex.block 丢了: ${JSON.stringify(first.rex)}`);
 assert(first.busy === false, "刚启动不该 busy");
+assert(first.model === "anthropic/claude-sonnet-4-5", `模型丢了: ${first.model}`);
+assert(first.provider === "anthropic", "provider 丢了");
+assert(first.usage?.input === 1000 && first.usage?.output === 200, `历史用量没累计: ${JSON.stringify(first.usage)}`);
+assert(Math.abs(first.usage?.cost - 0.16) < 1e-9, `历史成本没累计: ${JSON.stringify(first.usage)}`);
 await stat(sock);
 
 await fire("agent_start");
@@ -77,6 +104,27 @@ await new Promise((r) => setTimeout(r, 50));
 assert((await read()).busy === true, "agent_start 后 busy 应为 true");
 
 // 阻塞式弹框：nvim 靠 registry 的 waiting 区分“在跑工具”和“在等你选”
+// ts 是进程启动时间，后续刷新不能变（nvim 用它和 pid 一起认实例）
+await new Promise((r) => setTimeout(r, 1100));
+await fire("model_select", { type: "model_select", model: { provider: "openai", id: "gpt-5" } });
+await new Promise((r) => setTimeout(r, 50));
+const afterModel = await read();
+assert(afterModel.model === "openai/gpt-5", "model_select 后应更新模型");
+assert(afterModel.ts === first.ts, `刷新不应改 ts: ${first.ts} -> ${afterModel.ts}`);
+
+await fire("message_end", {
+	type: "message_end",
+	message: {
+		role: "assistant",
+		content: "hi",
+		usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: { total: 0.01 } },
+	},
+});
+await new Promise((r) => setTimeout(r, 50));
+const afterUsage = await read();
+assert(afterUsage.usage?.input === 1010 && afterUsage.usage?.output === 205, `message_end 用量没累计: ${JSON.stringify(afterUsage.usage)}`);
+assert(Math.abs(afterUsage.usage?.cost - 0.17) < 1e-9, `message_end 成本没累计: ${JSON.stringify(afterUsage.usage)}`);
+
 await fire("ui_prompt_start", { type: "ui_prompt_start", reason: "ui_prompt", kind: "select", title: "Which plan?" });
 await new Promise((r) => setTimeout(r, 50));
 const asked = await read();

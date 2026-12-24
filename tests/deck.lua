@@ -108,6 +108,7 @@ assert(deck.probe(t).state == "idle", "error cleared after reporting")
 deck._inflight[deck._key(t)] = nil
 
 -- 6. delivery: the request carries the token, -f (so 4xx/5xx are failures) and the JSON body
+t.session_id = "sess-1" -- an explicit conversation skips the ask-targets picker
 calls = {}
 assert(deck.send(t, "hello", { task_id = "task-1" }) == true, "send starts the request")
 local call = last_call()
@@ -131,7 +132,10 @@ call.cb(res(
 	})
 ))
 flush()
-assert(deck.probe(t).state == "done", "done after the stream ended")
+local done_probe = deck.probe(t)
+assert(done_probe.state == "done", "done after the stream ended")
+assert(done_probe.meta and done_probe.meta.tokens.input == 1 and done_probe.meta.tokens.output == 2,
+	"usage from done becomes meta: " .. vim.inspect(done_probe.meta))
 assert(deck._inflight[deck._key(t)].answer == "你好", "deltas folded into the answer")
 assert(deck._inflight[deck._key(t)].turn == "turn-1", "turn id remembered for cancel")
 

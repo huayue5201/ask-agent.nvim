@@ -35,6 +35,7 @@ local want = {
 	"AskAgentHistory",
 	"AskAgentPrompt",
 	"AskAgentPromptSave",
+	"AskAgentHealth",
 }
 for _, name in ipairs(want) do
 	assert(vim.fn.exists(":" .. name) == 2, "missing command :" .. name)
@@ -56,6 +57,8 @@ local gone = {
 for _, name in ipairs(gone) do
 	assert(vim.fn.exists(":" .. name) == 0, "command :" .. name .. " should be gone")
 end
+
+assert(vim.fn.exists(":AskAgentNotify") == 2, "AskAgentNotify command is installed")
 
 -- :AskAgent [text] takes text, so the docs are true.
 local cmds = vim.api.nvim_get_commands({})

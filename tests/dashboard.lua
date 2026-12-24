@@ -26,7 +26,18 @@ local mod = {
 		return targets
 	end,
 	probe = function(t)
-		return t.id == "a" and { running = true, state = "working" } or { running = true, state = "idle" }
+		if t.id == "a" then
+			return {
+				running = true,
+				state = "working",
+				meta = {
+					model = "anthropic/claude-sonnet-4-5",
+					tokens = { input = 12000, output = 800 },
+					cost = 0.42,
+				},
+			}
+		end
+		return { running = true, state = "idle" }
 	end,
 	available = function()
 		return true
@@ -47,6 +58,7 @@ state.dispatch("fake", "a", "sent question", {
 state.refresh()
 
 local sent = {}
+local gcr_before = vim.o.guicursor
 dashboard.open({
 	result = function(_, cb)
 		results[#results + 1] = true
@@ -63,6 +75,16 @@ dashboard.open({
 }, { width = 50 })
 
 local buf = vim.api.nvim_get_current_buf()
+-- the terminal cursor is hidden while the sidebar is focused, and restored when
+-- another window takes focus
+assert(vim.o.guicursor:match("AskAgentHiddenCursor"), "dashboard hides the cursor: " .. vim.o.guicursor)
+assert(vim.api.nvim_get_hl(0, { name = "AskAgentHiddenCursor" }).blend == 100, "the hidden cursor group really has blend=100")
+vim.cmd("wincmd p")
+vim.wait(20)
+assert(vim.o.guicursor == gcr_before, "leaving the dashboard restores 'guicursor'")
+vim.cmd("wincmd p")
+vim.wait(20)
+assert(vim.o.guicursor:match("AskAgentHiddenCursor"), "returning hides the cursor again")
 local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 
 -- the panel is grouped now: find rows by what they say, not by their index
@@ -82,6 +104,32 @@ local queued_row_text = select(2, row("queued question"))
 assert(alpha_row_text and sent_text and queued_row_text, "every row is there: " .. vim.inspect(lines))
 assert(quiet_row_text and quiet_row_text:match("^· "), "no tasks, no fold marker: " .. tostring(quiet_row_text))
 assert(alpha_row_text:match("busy"), "the state column carries the word: " .. alpha_row_text)
+-- every agent has a muted detail row: model, usage and cost when meta is available,
+-- otherwise a useful fallback (backend + cwd basename)
+local detail_row, detail_text = row("anthropic/claude%-sonnet")
+assert(row("/tmp") == alpha_row + 1, "root directory row sits right under its agent")
+assert(detail_row == alpha_row + 2, "detail row sits under the root directory row")
+assert(detail_text:match("anthropic/claude%-sonnet%-4%-5") and detail_text:match("%$0%.42"),
+	"detail shows model and cost: " .. tostring(detail_text))
+local function highlighted_span(row_idx, needle, pattern)
+	local bytes = vim.api.nvim_buf_get_lines(0, row_idx - 1, row_idx, false)[1]
+	local from = bytes:find(needle, 1, true)
+	if not from then
+		return nil
+	end
+	local stop = from + #needle - 1
+	for _, m in ipairs(vim.api.nvim_buf_get_extmarks(0, -1, { row_idx - 1, 0 }, { row_idx - 1, -1 }, { details = true })) do
+		local d = m[4]
+		if d.hl_group and d.hl_group:match(pattern or "^AskAgentMeta") and m[3] <= from - 1 and (d.end_col or 0) >= stop then
+			return d.hl_group
+		end
+	end
+end
+assert(highlighted_span(detail_row, "anthropic/claude-sonnet-4-5"), "model text carries its own highlight")
+assert(highlighted_span(detail_row, "$0.42"), "cost text carries its own highlight")
+assert(highlighted_span(alpha_row + 1, "/tmp", "^AskAgentFolder$"), "root path text carries its own highlight")
+assert(row("/tmp"), "every agent shows its root directory row")
+assert(state.get("fake:a").meta and state.get("fake:a").meta.model == "anthropic/claude-sonnet-4-5", "meta lands in state")
 assert(sent_text:match("sent"), "a running turn says sent: " .. sent_text)
 assert(queued_row_text:match("queued"), "a queued question says queued: " .. queued_row_text)
 assert(sent_row and sent_row > alpha_row, "tasks sit under their agent")
@@ -93,10 +141,9 @@ for _, l in ipairs(lines) do
 	end
 end
 assert(vim.wo[vim.api.nvim_get_current_win()].winbar:match("ask%-agent · 2"), "winbar counts the agents")
--- tree lines: first child branches, the last one corners
--- a rail under the fold glyph keeps the agent -> tasks connection continuous
-local rail = "  "
-local branch, corner = rail .. "\u{251c}\u{2500} ", rail .. "\u{2514}\u{2500} "
+-- tree lines: first child branches, the last one corners, both starting under
+-- the agent's fold glyph
+local branch, corner = "\u{251c}\u{2500} ", "\u{2514}\u{2500} "
 assert(sent_text:sub(1, #branch) == branch, "first task branches off the agent: " .. sent_text)
 assert(queued_row_text:sub(1, #corner) == corner, "last task corners: " .. queued_row_text)
 -- the path from the working agent to its running task is green
@@ -122,6 +169,58 @@ assert(select(2, row("sent question")):sub(1, 2) == "  ", "tree_lines=false inde
 dashboard.open(nil, { tree_lines = true, running_line = "pulse" })
 vim.wait(20)
 assert(vim.wo[vim.api.nvim_get_current_win()].winfixwidth, "sidebar keeps its width")
+
+-- detail row belongs to the agent: the cursor snaps to the agent's primary row,
+-- both physical lines are highlighted as one block, and J still works
+local jump = require("ask_agent.jump")
+local real_focus = jump.focus
+local focused
+jump.focus = function(target)
+	focused = target
+	return true
+end
+vim.api.nvim_win_set_cursor(0, { row("anthropic/claude%-sonnet"), 0 })
+vim.api.nvim_exec_autocmds("CursorMoved", { buffer = buf })
+vim.wait(20)
+assert(vim.api.nvim_win_get_cursor(0)[1] == alpha_row, "cursor snaps off the detail row")
+local hl_lines = {}
+for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, -1, { 0, 0 }, { -1, -1 }, { details = true })) do
+	local group = m[4].line_hl_group or m[4].hl_group
+	if group == "AskAgentCursor" then
+		hl_lines[m[2]] = true
+	end
+end
+assert(hl_lines[alpha_row - 1] and hl_lines[alpha_row] and hl_lines[alpha_row + 1],
+	"the whole agent block (agent + detail + cwd rows) is highlighted")
+vim.api.nvim_feedkeys("J", "x", false)
+vim.wait(20)
+assert(focused and focused.id == "a", "J on the detail row jumps to its agent")
+jump.focus = real_focus
+
+-- j/k move between logical nodes: the detail row, blank lines and group headings
+-- are skipped, so one keypress moves from the agent to its first task (or back)
+vim.api.nvim_win_set_cursor(0, { alpha_row, 0 })
+vim.api.nvim_feedkeys("j", "x", false)
+vim.wait(20)
+assert(vim.api.nvim_win_get_cursor(0)[1] == sent_row, "j skips the detail row to the task")
+vim.api.nvim_feedkeys("k", "x", false)
+vim.wait(20)
+assert(vim.api.nvim_win_get_cursor(0)[1] == alpha_row, "k skips the detail row back to the agent")
+
+-- a redraw keeps the cursor on the same logical node, not the same line number
+local quiet_row = row("quiet%-instance")
+vim.api.nvim_win_set_cursor(0, { quiet_row, 0 })
+dashboard.open(nil, { width = 50 })
+vim.wait(20)
+assert(vim.api.nvim_win_get_cursor(0)[1] == row("quiet%-instance"), "redraw keeps the same agent selected")
+
+vim.api.nvim_win_set_cursor(0, { row("alpha"), 0 })
+vim.api.nvim_feedkeys("za", "x", false)
+vim.wait(20)
+assert(row("anthropic/claude%-sonnet"), "collapsing hides tasks, not the detail row")
+assert(not row("queued question"), "collapsing hides the tasks")
+vim.api.nvim_feedkeys("za", "x", false)
+vim.wait(20)
 
 -- n renames the agent on the cursor row; the name is what lists show from now on
 local real_input = vim.ui.input
@@ -230,6 +329,48 @@ vim.api.nvim_feedkeys("\r", "x", false)
 vim.wait(20)
 assert(#jumps == 1 and jumps[1].line == 2, "a dispatched task jumps to its anchor")
 assert(shown == nil, "…and does not open the agent")
+
+-- a correlated task's stored anchor is only the dispatch-time snapshot; the source
+-- plugin can resolve a moved (or missing) anchor at jump time, and we persist it
+local unregister = ask.register_anchor_resolver(function(c)
+	if not c then
+		return nil
+	end
+	if c.plugin == "todo2" and tostring(c.key) == "t42" then
+		return { path = "fresh.lua", line = 77, col = 2 }
+	end
+	if c.plugin == "test" and tostring(c.key) == "7" then
+		return { path = "moved.lua", line = 88, col = 4 }
+	end
+end)
+pcall(vim.api.nvim_win_close, 0, true)
+dashboard.open({
+	goto_anchor = function(a)
+		jumps[#jumps + 1] = a
+		return true
+	end,
+}, { width = 50 })
+vim.wait(20)
+local before = #jumps
+vim.api.nvim_win_set_cursor(0, { row("from the todo list"), 0 })
+vim.api.nvim_feedkeys("\r", "x", false)
+vim.wait(20)
+assert(#jumps == before + 1 and jumps[#jumps].line == 77, "a resolver supplies a missing anchor on jump")
+local fresh_task = state.task("fake:b")
+assert(fresh_task and fresh_task.anchor and fresh_task.anchor.line == 77, "the resolved anchor is stored")
+local before_stale = #jumps
+vim.api.nvim_win_set_cursor(0, { row("sent question"), 0 })
+vim.api.nvim_feedkeys("\r", "x", false)
+vim.wait(20)
+assert(
+	#jumps == before_stale + 1 and jumps[#jumps].line == 88,
+	"a resolver replaces a stale anchor on jump"
+)
+local moved_task = state.task("fake:a")
+assert(moved_task and moved_task.anchor and moved_task.anchor.line == 88, "the stale anchor is refreshed")
+if type(unregister) == "function" then
+	unregister()
+end
 state.dispatch("fake", "b", "talk about the design", {
 	anchor = { buf = vim.api.nvim_get_current_buf(), line = 3 },
 })
@@ -248,10 +389,11 @@ for i, l in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
 	end
 end
 assert(turn_row, "the plain turn is listed")
+local before_turn = #jumps
 vim.api.nvim_win_set_cursor(0, { turn_row, 0 })
 vim.api.nvim_feedkeys("\r", "x", false)
 vim.wait(20)
-assert(#jumps == 1, "a turn of your own does not jump — it lives in the agent")
+assert(#jumps == before_turn, "a turn of your own does not jump — it lives in the agent")
 assert(shown and shown.id == "b", "…it opens that agent's viewer instead")
 view.open = real_view
 
@@ -653,5 +795,26 @@ local reused_ok = context.jump_to({ buf = reused, bufname = "/nowhere/other.lua"
 assert(not reused_ok, "a recycled buffer number is not trusted")
 vim.fn.delete(stale)
 vim.fn.delete(other)
+
+-- detail fields can be turned off or customised
+pcall(vim.api.nvim_win_close, 0, true)
+dashboard.open(nil, { width = 80 })
+vim.wait(20)
+local wide_detail = select(2, row("anthropic/claude%-sonnet"))
+assert(wide_detail and wide_detail:match("12%.0k") and wide_detail:match("800"), "wide row shows tokens: " .. tostring(wide_detail))
+dashboard.configure({ details = { tokens = false, cost = false, changes = false } })
+pcall(vim.api.nvim_win_close, 0, true)
+dashboard.open(nil, { width = 80 })
+vim.wait(20)
+local custom_detail = select(2, row("anthropic/claude%-sonnet"))
+assert(custom_detail and not custom_detail:match("12%.0k"), "details.tokens=false hides tokens")
+dashboard.configure({ details = true, details_format = function(rec)
+	return "custom:" .. (rec.meta and rec.meta.model or rec.id)
+end })
+pcall(vim.api.nvim_win_close, 0, true)
+dashboard.open(nil, { width = 50 })
+vim.wait(20)
+assert(row("custom:anthropic/claude%-sonnet"), "details_format overrides the detail row")
+dashboard.configure({ details = true, details_format = false })
 
 print("DASHBOARD OK")

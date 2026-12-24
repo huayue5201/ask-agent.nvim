@@ -75,7 +75,11 @@ function M.check()
 		if not good then
 			warn(("backend %s: targets() failed: %s"):format(mod.id, tostring(list)))
 		elseif #(list or {}) == 0 then
-			warn(("backend %s: no instances found"):format(mod.id))
+			if mod.auto_discovery then
+				info(("backend %s: no instances found"):format(mod.id))
+			else
+				warn(("backend %s: no instances found"):format(mod.id))
+			end
 		else
 			ok(("backend %s: %d instance(s)"):format(mod.id, #list))
 			for _, t in ipairs(list) do
@@ -87,6 +91,53 @@ function M.check()
 		warn("no backends registered")
 	else
 		info("backends: " .. table.concat(ids, ", "))
+	end
+	if vim.fn.executable("tmux") ~= 1 then
+		info("tmux is not on PATH — terminal agent backends cannot discover panes")
+	end
+
+	-- companion components deployed by setup(): pi extension + Claude hook
+	local integ = require("ask_agent.integrations")
+	for _, s in ipairs(integ.statuses()) do
+		local line = ("%s: %s (%s)"):format(s.label, s.state, s.path)
+		if s.detail then
+			line = line .. " — " .. s.detail
+		end
+		if s.state == "conflict" then
+			warn(line)
+		elseif s.state == "missing" then
+			warn(line .. " — run :AskAgentHealth to repair")
+		elseif s.state == "ok" or s.state == "installed" then
+			ok(line)
+		else
+			info(line)
+		end
+	end
+	-- protocol handshake: older pi extensions omit the field and stay compatible;
+	-- a newer extension announces a protocol this nvim side does not know yet
+	local pi = backends.get("pi")
+	if pi then
+		local seen = {}
+		for _, t in ipairs(pi.targets() or {}) do
+			if t.registry_missing then
+				info(("pi pid %s: registry file missing (protocol unknown)"):format(tostring(t.id)))
+			elseif not t.protocol then
+				if not seen.legacy then
+					seen.legacy = true
+					info("pi extension: no protocol field (older extension; compatible)")
+				end
+			elseif t.protocol > integ.PROTOCOL then
+				warn(
+					("pi extension protocol v%d is newer than this plugin (v%d); update ask-agent.nvim"):format(
+						t.protocol,
+						integ.PROTOCOL
+					)
+				)
+			elseif not seen.ok then
+				seen.ok = true
+				ok(("pi extension protocol v%d (plugin supports v%d)"):format(t.protocol, integ.PROTOCOL))
+			end
+		end
 	end
 
 	-- state layer: where the dashboard/statusline get their truth from

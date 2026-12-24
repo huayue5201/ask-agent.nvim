@@ -49,6 +49,16 @@ local DEFAULTS = {
 		corner = "└",
 		horizontal = "─",
 	},
+	-- root directory row in the dashboard: nf-md-folder (U+F024B)
+	folder = "󰉋",
+	-- metadata row icons: backend (robot), model (brain), tokens, cost, changes
+	meta = {
+		backend = "󰒋",
+		model = "󰧑",
+		tokens = "󰏫",
+		cost = "󰄉",
+		changes = "󰑚",
+	},
 	-- busy spinner; the first frame is used wherever animation is not possible
 	spinner = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" },
 }
@@ -161,13 +171,19 @@ function M.accent(key)
 	return color
 end
 
----A UI glyph (`icons.ui("state", "done")`); nil when the key is unknown.
----@param group "state"|"task"|"tree"
----@param key string
+---A UI glyph (`icons.ui("state", "done")`, or `icons.ui("folder")` for a flat
+---glyph); nil when the key is unknown.
+---@param group string
+---@param key string|nil
 ---@return string|nil
 function M.ui(group, key)
 	local g = ui[group]
-	return type(g) == "table" and g[key] or nil
+	if type(g) == "table" then
+		return key and g[key] or nil
+	elseif key == nil and type(g) == "string" then
+		return g
+	end
+	return nil
 end
 
 ---Dashboard / notification header mark.

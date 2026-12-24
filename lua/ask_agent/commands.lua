@@ -98,7 +98,7 @@ function M.install(deps)
 			format_item = function(item)
 				return ("#%d %s%s  %s"):format(
 					item.index or 0,
-					deps.icon_prefix(deps.backends.get(deps.current())),
+					deps.icon_prefix(deps.backends.get(item.backend or deps.current())),
 					deps.name_of(item),
 					item.cwd or "?"
 				)
@@ -135,10 +135,11 @@ function M.install(deps)
 			prompt = args.bang and "Clear the name of which instance"
 				or "Rename which instance (:AskAgentRename! clears)",
 			format_item = function(item)
-				local alias = deps.aliases.get(item, deps.current())
+				local bid = item.backend or deps.current()
+				local alias = deps.aliases.get(item, bid)
 				return ("#%d %s%s%s  %s"):format(
 					item.index or 0,
-					deps.icon_prefix(deps.backends.get(deps.current())),
+					deps.icon_prefix(deps.backends.get(bid)),
 					alias or item.label or item.id,
 					alias and ("  (« " .. (item.label or item.id)) or "",
 					vim.fn.fnamemodify(item.cwd or "?", ":~")
@@ -148,25 +149,26 @@ function M.install(deps)
 			if not item then
 				return
 			end
+			local bid = item.backend or deps.current()
 			if args.bang then
-				deps.aliases.clear(item, deps.current())
+				deps.aliases.clear(item, bid)
 				require("ask_agent.state").invalidate_names()
 				notify.notify(("[ask_agent] Cleared alias for #%d"):format(item.index or 0), vim.log.levels.INFO)
 				return
 			end
 			vim.ui.input({
 				prompt = ("#%d name (empty = clear): "):format(item.index or 0),
-				default = deps.aliases.get(item, deps.current()) or "",
+				default = deps.aliases.get(item, bid) or "",
 			}, function(name)
 				if name == nil then
 					return
 				end
-				if not deps.aliases.set(item, deps.current(), name) then
+				if not deps.aliases.set(item, bid, name) then
 					notify.notify("[ask_agent] Could not write the alias to the cache file", vim.log.levels.WARN)
 					return
 				end
 				require("ask_agent.state").invalidate_names()
-				local now = deps.aliases.get(item, deps.current())
+				local now = deps.aliases.get(item, bid)
 				notify.notify(
 					now and ("[ask_agent] #%d is now called %s"):format(item.index or 0, now)
 						or ("[ask_agent] Alias for #%d cleared"):format(item.index or 0),
@@ -182,6 +184,41 @@ function M.install(deps)
 
 	-- Question history: a searchable ledger of delivered questions. Every action is
 	-- local; nothing is re-sent behind your back.
+	vim.api.nvim_create_user_command("AskAgentNotify", function(args)
+		local query = args.args ~= "" and args.args or nil
+		local items = notify.list({ query = query })
+		if #items == 0 then
+			notify.notify(
+				query and ("[ask_agent] No notifications matching " .. query)
+					or "[ask_agent] No notifications in this session yet",
+				vim.log.levels.INFO
+			)
+			return
+		end
+		for i, item in ipairs(items) do
+			item.index = i
+		end
+		vim.ui.select(items, {
+			prompt = "ask-agent notifications (newest first)",
+			format_item = function(item)
+				local one = item.msg:gsub("%s*\n%s*", " "):gsub("\t", " ")
+				local preview = require("ask_agent.text").fit(one, 76, { min = 2 }) or one
+				return ("#%d %s %-5s %s"):format(
+					item.index or 0,
+					os.date("%H:%M:%S", item.ts or 0),
+					notify.level_name(item.level),
+					preview
+				)
+			end,
+		}, function(item)
+			if item then
+				notify.show(item)
+			end
+		end)
+	end, {
+		nargs = "*",
+		desc = "Ask agent: view recent notifications in full (optional text/level filter)",
+	})
 	vim.api.nvim_create_user_command("AskAgentHistory", function(args)
 		local history = require("ask_agent.history")
 		local recs = history.list({ query = args.args ~= "" and args.args or nil })
@@ -348,6 +385,12 @@ function M.install(deps)
 		bang = true,
 		desc = "Ask agent: save the selection/current line as a prompt (bang = project file)",
 	})
+
+	vim.api.nvim_create_user_command("AskAgentHealth", function()
+		-- Self-heal first (idempotent): retry missing companion installs, then report.
+		pcall(require("ask_agent.integrations").install)
+		vim.cmd("checkhealth ask_agent")
+	end, { desc = "Ask agent: deploy missing companion components and open :checkhealth ask_agent" })
 end
 
 return M

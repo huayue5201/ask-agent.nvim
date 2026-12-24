@@ -71,6 +71,9 @@ function M.block(anchor)
 	if a.root then
 		table.insert(out, "root: " .. a.root)
 	end
+	if a.pid then
+		table.insert(out, ("pid: %s"):format(a.pid))
+	end
 	if a.snapshot then
 		table.insert(
 			out,

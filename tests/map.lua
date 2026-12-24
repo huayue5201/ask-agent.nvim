@@ -34,10 +34,14 @@ local function bg(name)
 	local h = vim.api.nvim_get_hl(0, { name = name, link = false })
 	return h.bg
 end
-assert(bg("AiMapBg") and bg("AiMapPane"), "map backgrounds are set")
-assert(bg("AiMapPane") ~= bg("AiMapBg"), "panes stand out from the canvas")
-assert(bg("AiMapAgent") ~= bg("AiMapPane"), "agent cells stand out from the pane")
-assert(bg("AiMapSel") ~= bg("AiMapAgent"), "the selected agent stands out")
+assert(bg("AiMapBg") and bg("AiMapPane1"), "map backgrounds are set")
+assert(bg("AiMapPane1") ~= bg("AiMapBg"), "panes stand out from the canvas")
+assert(bg("AiMapAgent1") ~= bg("AiMapPane1"), "agent cells stand out from the pane")
+assert(bg("AiMapSel1") ~= bg("AiMapAgent1"), "the selected agent stands out")
+assert(
+	bg("AiMapPane1") ~= bg("AiMapPane2") and bg("AiMapPane2") ~= bg("AiMapPane3"),
+	"each pane gets a distinct color tint"
+)
 
 -- Only the selected cell is asked for a name; every other cell keeps its letter, so a
 -- long name cannot push the map's shape around.
@@ -298,27 +302,15 @@ vim.api.nvim_feedkeys("\r", "x", false)
 assert(only_choice and only_choice.target.label == "deck", "the rail is selectable by default")
 vim.api.nvim_buf_delete(0, { force = true })
 
--- The split tree is drawn: a two-pane tab shows the line between its panes, so the map
--- reflects the tab's layout instead of only the cells that happen to hold an agent.
+-- Panes are separated by color, never by box-drawing lines.
 map.select({ panes = panes, items = items })
-local split = vim.api.nvim_buf_get_lines(0, 0, -1, false)
-local saw_split = false
-for _, line in ipairs(split) do
-	if line:find("│", 1, true) then
-		saw_split = true
-	end
+local split = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+for _, ch in ipairs({ "│", "─", "╭", "╮", "╰", "╯" }) do
+	assert(not split:find(ch, 1, true), "pane separation uses color, not box-drawing lines")
 end
-assert(saw_split, "a split tab draws the line between its panes")
-assert(not split[#split]:find("─", 1, true), "a pane that reaches the canvas edge has no bottom line")
 vim.api.nvim_buf_delete(0, { force = true })
 
--- One pane fills the tab: no split line to draw, so the canvas stays clean.
-map.select({ panes = { { id = "solo", rect = { 0, 0, 1, 1 }, kind = "tiled" } }, items = {} })
-local solo = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
-assert(not solo:find("│", 1, true) and not solo:find("─", 1, true), "an unsplit tab draws no lines")
-vim.api.nvim_buf_delete(0, { force = true })
-
--- A floating pane is boxed: it covers a real boundary, so its shape has to be visible.
+-- A floating pane has no box either; its distinct color keeps it visible over the pane below.
 map.select({
 	panes = {
 		{ id = "under", rect = { 0, 0, 1, 1 }, kind = "tiled" },
@@ -327,7 +319,28 @@ map.select({
 	items = { { pane_id = "front", target = { label = "front" }, name = "front", icon = "" } },
 })
 local floated = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
-assert(floated:find("╭", 1, true) and floated:find("╯", 1, true), "a floating pane is drawn as a box")
+assert(not floated:find("╭", 1, true) and not floated:find("╯", 1, true), "a floating pane is color-coded, not boxed")
+assert(floated:find("front", 1, true), "the floating agent label is still drawn")
+vim.api.nvim_buf_delete(0, { force = true })
+
+-- Directional movement crosses the box-drawing split line and multi-byte icons: cursor
+-- columns are bytes while the hit grid is display cells, so selecting the next cell (and
+-- showing its name) must map through display columns.
+local nav_panes = {
+	{ id = "left", rect = { 0, 0, 0.5, 1 }, kind = "tiled" },
+	{ id = "right", rect = { 0.5, 0, 0.5, 1 }, kind = "tiled" },
+}
+local nav_items = {
+	{ pane_id = "left", target = { label = "left" }, name = "alpha", icon = "π" },
+	{ pane_id = "right", target = { label = "right" }, name = "bravo", icon = "✻" },
+}
+map.select({ panes = nav_panes, items = nav_items, cursor_pane = "left" })
+vim.api.nvim_feedkeys("l", "x", false)
+local moved_right = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+assert(moved_right:find("bravo", 1, true), "moving right selects the right pane and shows its name")
+vim.api.nvim_feedkeys("h", "x", false)
+local moved_left = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+assert(moved_left:find("alpha", 1, true), "moving left crosses the split line back to the left pane")
 vim.api.nvim_buf_delete(0, { force = true })
 
 print("MAP OK")

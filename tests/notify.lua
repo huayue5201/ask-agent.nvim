@@ -112,6 +112,12 @@ probe = { running = true, state = "working" }
 state.refresh()
 probe = { running = true, state = "error", msg = "again" }
 state.refresh()
+throttled_before = #sent
+assert(throttled_before > 0, "a new instance's first error notifies")
+probe = { running = true, state = "working" }
+state.refresh()
+probe = { running = true, state = "error", msg = "again" }
+state.refresh()
 assert(#sent == throttled_before, "a repeated error inside the gap is throttled")
 
 state.configure({ gap = 0 })
@@ -181,20 +187,20 @@ assert(bells == 1, "sound = true rings even when the module default is off")
 
 notify.setup({ sound = true })
 notify.notify("two", vim.log.levels.INFO)
-assert(bells == 2, "the module default rings")
+assert(bells == 1, "user-action notifications stay quiet even with notify_sound on")
 
 notify.notify("three", vim.log.levels.INFO, { sound = false })
-assert(bells == 2, "sound = false stays quiet even when the default is on")
+assert(bells == 1, "sound = false stays quiet")
 
 -- Neovim's own default is belloff=all: honouring it would silence the plugin
 -- for everyone who never touched the option, so the bell is written anyway and
 -- `respect_belloff` is the opt-in to the old behaviour
 vim.o.belloff = "all"
 notify.notify("four", vim.log.levels.INFO, { sound = true })
-assert(bells == 3, "belloff does not mute the plugin's own bell: " .. bells)
+assert(bells == 2, "belloff does not mute the plugin's own bell: " .. bells)
 notify.respect_belloff = true
 notify.notify("five", vim.log.levels.INFO, { sound = true })
-assert(bells == 3, "respect_belloff asks for belloff to win")
+assert(bells == 2, "respect_belloff asks for belloff to win")
 notify.respect_belloff = false
 
 -- a real sound instead of the terminal bell (most terminals are silent by default)
@@ -205,11 +211,12 @@ vim.system = function(cmd)
 end
 notify.setup({ sound_cmd = "afplay /System/Library/Sounds/Glass.aiff" })
 notify.notify("six", vim.log.levels.INFO, { sound = true })
-assert(bells == 3, "a sound command replaces the bell: " .. bells)
+assert(bells == 2, "a sound command replaces the bell: " .. bells)
 assert(ran and ran[1] == "sh" and ran[3]:match("afplay"), "sound_cmd runs: " .. vim.inspect(ran))
 notify.setup({ sound_cmd = { "afplay", "/x.aiff" } })
 notify.notify("seven", vim.log.levels.INFO, { sound = true })
 assert(vim.deep_equal(ran, { "afplay", "/x.aiff" }), "a list runs as-is: " .. vim.inspect(ran))
+assert(bells == 2, "sound_cmd does not ring the terminal bell")
 notify.sound_cmd = nil
 
 -- several nvims watch the same agent: the first one to ring claims it for every
@@ -219,16 +226,38 @@ local claim = vim.fn.stdpath("cache") .. "/ask-agent/sound/" .. vim.fn.sha256("a
 vim.fn.mkdir(vim.fn.fnamemodify(claim, ":h"), "p")
 vim.fn.writefile({ tostring(vim.uv.os_getppid()) }, claim)
 notify.notify("agent:x", vim.log.levels.INFO, { sound = true })
-assert(bells == 3, "another live nvim already rang it: " .. bells)
+assert(bells == 2, "another live nvim already rang it: " .. bells)
 vim.fn.writefile({ "999999" }, claim)
 notify.notify("agent:x", vim.log.levels.INFO, { sound = true })
-assert(bells == 4, "a dead owner's claim is taken over: " .. bells)
+assert(bells == 3, "a dead owner's claim is taken over: " .. bells)
 notify.dedupe = false
 notify.notify("agent:x", vim.log.levels.INFO, { sound = true })
-assert(bells == 5, "dedupe = false rings per instance: " .. bells)
+assert(bells == 4, "dedupe = false rings per instance: " .. bells)
 notify.dedupe = true
 vim.fn.delete(vim.fn.fnamemodify(claim, ":h"), "rf")
 
 rawset(io, "stdout", stdout)
+
+----------------------------------------------------------------------
+-- notification history for :AskAgentNotify
+----------------------------------------------------------------------
+notify.notify("first line\nsecond line of a long error", vim.log.levels.ERROR)
+local latest = notify.list()[1]
+assert(latest.msg == "first line\nsecond line of a long error", "full text stays untruncated: " .. tostring(latest.msg))
+assert(latest.level == vim.log.levels.ERROR, "level is recorded")
+assert(#notify.list({ query = "second line" }) >= 1, "text filter matches the full message")
+assert(#notify.list({ query = "error" }) >= 1, "level name filter works")
+assert(notify.list({ query = "no-such-notification-xyz" })[1] == nil, "filter misses cleanly")
+local ok, err = notify.show(latest)
+assert(ok, "show opens the notification: " .. tostring(err))
+local shown = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+assert(shown:find("second line of a long error", 1, true), "viewer shows the full multi-line text: " .. shown)
+vim.api.nvim_win_close(vim.api.nvim_get_current_win(), true)
+notify.history_limit = 2
+notify.notify("x1", vim.log.levels.INFO)
+notify.notify("x2", vim.log.levels.INFO)
+notify.notify("x3", vim.log.levels.INFO)
+assert(#notify.list() == 2 and notify.list()[1].msg == "x3" and notify.list()[2].msg == "x2", "history keeps only the newest limit entries")
+notify.history_limit = 200
 
 print("NOTIFY OK")

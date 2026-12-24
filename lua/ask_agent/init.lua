@@ -17,7 +17,7 @@
 -- Public API: setup/ask/send/use/current/list/targets/pin/pinned/alias/alias_of/picker/generic/register/
 --             layout/register_layout/batch_ask/batch_send/batch_route/batch_list/batch_delete
 --             /batch_undo/batch_clear/batch_count/agents/on/statusline/wait/dashboard/goto_anchor/register_view/view/
---             register_jump/jump.
+--             register_jump/jump/register_anchor_resolver/update_anchor.
 -- UI: :AskAgentDashboard (sidebar tree: agents + their tasks), ask_agent.statusline().
 
 local backends = require("ask_agent.backends")
@@ -31,13 +31,14 @@ local queue = require("ask_agent.queue")
 local state = require("ask_agent.state")
 local view = require("ask_agent.view")
 local jump = require("ask_agent.jump")
+local anchors = require("ask_agent.anchors")
 
 local NS_LIST = vim.api.nvim_create_namespace("ask_agent.list")
 
 local M = {}
 
 --- Current default backend id
-local current = "pi"
+local current = "auto"
 --- Matching strictness: exact (default, same cwd only) / related (allow parent and child dirs) / single (use it if it is the only one)
 local matching = "exact"
 --- Manually pinned target (:AskAgentTarget), takes precedence over cwd matching
@@ -180,6 +181,36 @@ local function pick_opts()
 	}
 end
 
+--- Every registered backend that reports itself usable, in registration order.
+local function available_mods()
+	local out = {}
+	for _, info in ipairs(backends.list()) do
+		if info.available then
+			local m = backends.get(info.id)
+			if m then
+				out[#out + 1] = m
+			end
+		end
+	end
+	return out
+end
+
+---Default "auto" fallback: the first available backend with a usable target under
+---the configured matching policy. This is what makes opening an agent enough.
+---@return table|nil mod, table|nil target, string|nil err
+local function resolve_auto()
+	local last_err
+	for _, m in ipairs(available_mods()) do
+		local t, err = backends.pick(m, vim.fn.getcwd(), pick_opts())
+		if t then
+			t.backend = t.backend or m.id
+			return m, t
+		end
+		last_err = last_err or err
+	end
+	return nil, nil, last_err or "no agent instance found"
+end
+
 --- Resolve "backend + target". Fail with an error when either side is unavailable, so callers fail before opening a window
 ---@param id string|nil
 ---@param target_id string|nil
@@ -187,11 +218,13 @@ end
 local function resolve(id, target_id)
 	-- id = a specific backend (scripted, ask({ backend = ... })). nil = "whichever agent this is": the pin
 	-- first, then the target id across every backend, then the fallback backend for bare sends.
+	local auto = id == "auto" or (id == nil and current == "auto")
+	local wanted_id = id ~= "auto" and id or nil
 	local mod
-	if id then
-		mod = backends.get(id)
+	if wanted_id then
+		mod = backends.get(wanted_id)
 		if not mod then
-			return nil, nil, ("No backend registered with id %s"):format(id)
+			return nil, nil, ("No backend registered with id %s"):format(wanted_id)
 		end
 	end
 	local function note_avoid(t, m)
@@ -201,7 +234,7 @@ local function resolve(id, target_id)
 	end
 	if target_id then
 		local want = tostring(target_id)
-		for _, m in ipairs(id and { mod } or backends.all()) do
+		for _, m in ipairs(wanted_id and { mod } or backends.all()) do
 			for _, t in ipairs(m.targets()) do
 				if tostring(t.id) == want then
 					t.backend = t.backend or m.id
@@ -213,7 +246,7 @@ local function resolve(id, target_id)
 		return nil, nil, ("Target %s is not among the current instances (it may have exited)"):format(want)
 	end
 	-- Manual pin wins: if the pinned target is gone, treat it as no pin
-	if pinned and (not id or pinned.backend == id) then
+	if pinned and (not wanted_id or pinned.backend == wanted_id) then
 		local m = backends.get(pinned.backend)
 		for _, t in ipairs(m and m.targets() or {}) do
 			if tostring(t.id) == tostring(pinned.target) then
@@ -223,6 +256,9 @@ local function resolve(id, target_id)
 			end
 		end
 		pinned = nil
+	end
+	if auto then
+		return resolve_auto()
 	end
 	mod = mod or backends.get(current)
 	if not mod then
@@ -824,6 +860,11 @@ local function deliver_text(target, text, opts)
 	-- What the journal keeps is the coordinate, not the source the question inlined
 	-- (that is for the agent, and a task only needs somewhere to jump to).
 	local full = opts and opts.anchor
+	-- The asking nvim instance is part of the anchor, refreshed at send time so an
+	-- anchor kept in a queue/journal cannot point at a previous process.
+	if type(full) == "table" then
+		full.pid = vim.fn.getpid()
+	end
 	-- The digest is usually attached by message.render(); a caller that built the text
 	-- elsewhere (the batch queue keeps its own copy of the anchor) still gets one here.
 	-- Cached per root, so this is free after the first question in a project.
@@ -898,7 +939,7 @@ function M.send(text, opts)
 	-- this returns as soon as the question is on screen.
 	if opts.pick and opts.target == nil then
 		local restrict
-		if opts.backend then
+		if opts.backend and opts.backend ~= "auto" then
 			restrict = backends.get(opts.backend)
 			if not restrict then
 				return false, ("No backend registered with id %s"):format(opts.backend)
@@ -1010,6 +1051,23 @@ function M.goto_anchor(anchor)
 	return context.open(anchor)
 end
 
+---Register a resolver that returns a task's current code anchor from its
+---correlation: `fn(correlation, anchor) -> anchor|nil`. Source plugins (todo2) use
+---this to refresh anchors that moved while the agent worked on the task.
+---@param fn fun(correlation: table, anchor: table|nil): table|nil
+---@return fun()|nil unregister
+function M.register_anchor_resolver(fn)
+	return anchors.register(fn)
+end
+
+---Replace the stored anchor of tasks carrying this correlation.
+---@param correlation table|nil
+---@param anchor table|nil
+---@return integer changed
+function M.update_anchor(correlation, anchor)
+	return state.update_anchor(correlation, anchor)
+end
+
 ---Open an agent in a viewer float: a second display attached to the terminal the
 ---agent already runs in (tmux / herdr / rex, or a provider you registered). The
 ---agent is not restarted and closing the float just detaches. Read-only viewers
@@ -1063,7 +1121,7 @@ end
 ---<CR> opens an agent in a viewer float (a task jumps to its code anchor),
 ---`o` jumps to a row's code anchor, `J` jumps out to the agent's own window,
 ---`s` sends, `S` flushes the queue routed to that agent, `a` acks, `d` deletes a
----queued task or dismisses a dead agent, `q` closes.
+---queued task or dismisses an agent, `q` closes.
 ---@param opts { pos?: "left"|"right", width?: integer }|nil
 function M.dashboard(opts)
 	opts = vim.tbl_extend("force", dashboard_opts, opts or {})
@@ -1117,7 +1175,7 @@ function M.ask(opts)
 	opts = opts or {}
 	-- nil = every backend is a candidate: the picker is where "which agent" gets decided.
 	local restrict
-	if opts.backend then
+	if opts.backend and opts.backend ~= "auto" then
 		restrict = backends.get(opts.backend)
 		if not restrict then
 			notify.notify(("[ask_agent] No backend registered with id %s"):format(opts.backend), vim.log.levels.WARN)
@@ -1191,18 +1249,20 @@ end
 ---@param opts { visual?: boolean, backend?: string }|nil
 function M.batch_ask(opts)
 	opts = opts or {}
-	local mod = backends.get(opts.backend or current)
-	if not mod then
-		notify.notify(
-			("[ask_agent] No backend registered with id %s"):format(opts.backend or current),
-			vim.log.levels.WARN
-		)
+	local want = opts.backend or current
+	local mod = want == "auto" and nil or backends.get(want)
+	if want ~= "auto" and not mod then
+		notify.notify(("[ask_agent] No backend registered with id %s"):format(want), vim.log.levels.WARN)
 		return
 	end
 	-- The anchor must be captured before the floating window opens
 	local anchor = context.capture(opts.visual)
 	ui.input({
-		title = ("Batch %s · %s · %d queued"):format(mod.label, context.describe(anchor), queue.count()),
+		title = ("Batch %s · %s · %d queued"):format(
+			mod and mod.label or "auto",
+			context.describe(anchor),
+			queue.count()
+		),
 		default = opts.default,
 		on_submit = function(prompt)
 			local entry = queue.add(anchor, prompt)
@@ -1221,7 +1281,7 @@ end
 ---@param id string
 ---@return boolean ok, string? err
 function M.use(id)
-	if not backends.get(id) then
+	if id ~= "auto" and not backends.get(id) then
 		return false, ("No backend registered with id %s"):format(id)
 	end
 	current = id
@@ -1238,22 +1298,29 @@ function M.list()
 	return backends.list()
 end
 
---- List candidate targets for the current backend
+--- List candidate targets for the current backend (all available backends when auto)
 ---@param id string|nil
 ---@return table[]
 function M.targets(id)
-	local mod = backends.get(id or current)
-	if not mod then
-		return {}
+	local want = id or current
+	local mods
+	if want == "auto" then
+		mods = available_mods()
+	else
+		local mod = backends.get(want)
+		mods = mod and { mod } or {}
 	end
-	local ok, list = pcall(mod.targets)
-	if not ok or type(list) ~= "table" then
-		return {}
+	local out = {}
+	for _, mod in ipairs(mods) do
+		local ok, list = pcall(mod.targets)
+		if ok and type(list) == "table" then
+			for _, t in ipairs(list) do
+				t.backend = t.backend or mod.id
+				out[#out + 1] = t
+			end
+		end
 	end
-	for _, t in ipairs(list) do
-		t.backend = t.backend or mod.id
-	end
-	return list
+	return out
 end
 
 --- Manually set/clear the target (:AskAgentTarget / :AskAgentTarget!). Takes precedence over cwd matching
@@ -1491,7 +1558,7 @@ end
 --- keymaps belong to the user's config (see README "Usage").
 --- `opts.layout` picks a layout adapter (default: first usable one, see ask_agent.layouts).
 --- `opts.bridge` is forwarded to ask_agent.bridge (unless false), and `opts.aliases` to ask_agent.aliases when present.
----@param opts { default?: string, extra?: table[], matching?: string, picker?: string, show_stale?: boolean, layout?: string, icons?: table, icon_colors?: table, aliases?: table, map?: table, bridge?: table|false, spinner?: string[], tick?: integer, state_interval?: integer, state_notify?: boolean, notify?: table, notify_gap?: integer, notify_style?: boolean, notify_sound?: boolean, notify_sound_cmd?: string|string[], notify_belloff?: boolean, notify_dedupe?: boolean, notify_popup?: boolean, notify_popup_ms?: integer, persist?: boolean|{ path?: string, enabled?: boolean }, tree_lines?: boolean, running_line?: string, task_limit?: integer, groups?: boolean, rail?: boolean, hl?: table, keys?: table, context_lines?: integer, max_selection?: integer, max_selection_bytes?: integer, project?: table, task_ttl?: integer, results?: boolean, snapshots?: table|false, changes?: table|false, history?: table, prompts?: table, review?: table, view?: table }|nil
+---@param opts { default?: string, extra?: table[], integrations?: false|{ enabled?: boolean, auto_install?: boolean, pi?: boolean, claude?: boolean, home?: string }, matching?: string, picker?: string, show_stale?: boolean, layout?: string, icons?: table, icon_colors?: table, aliases?: table, map?: table, bridge?: table|false, spinner?: string[], tick?: integer, state_interval?: integer, state_notify?: boolean, notify?: table, notify_gap?: integer, notify_style?: boolean, notify_sound?: boolean, notify_sound_cmd?: string|string[], notify_belloff?: boolean, notify_dedupe?: boolean, notify_popup?: boolean, notify_popup_ms?: integer, persist?: boolean|{ path?: string, enabled?: boolean }, tree_lines?: boolean, running_line?: string, task_limit?: integer, groups?: boolean, rail?: boolean, hl?: table, keys?: table, details?: boolean|table, details_format?: function, context_lines?: integer, max_selection?: integer, max_selection_bytes?: integer, project?: table, task_ttl?: integer, results?: boolean, snapshots?: table|false, changes?: table|false, history?: table, prompts?: table, review?: table, view?: table }|nil
 function M.setup(opts)
 	opts = opts or {}
 	matching = opts.matching or "exact"
@@ -1514,10 +1581,17 @@ function M.setup(opts)
 	backends.register(require("ask_agent.backends.pi"))
 	-- deck: a running StudyDeck instance, reached over HTTP (see backends/deck.lua)
 	backends.register(require("ask_agent.backends.deck"))
+	-- Built-in terminal agents: discovered from tmux panes without any user config
+	local builtin_claude = require("ask_agent.backends.claude").new()
+	builtin_claude.auto_discovery = true
+	backends.register(builtin_claude)
+	for _, mod in ipairs(require("ask_agent.backends.tmux_agents").backends()) do
+		backends.register(mod)
+	end
 	for _, mod in ipairs(opts.extra or {}) do
 		backends.register(mod)
 	end
-	current = opts.default or "pi"
+	current = opts.default or "auto"
 	-- One poller for every backend; views subscribe instead of polling on their own
 	state.notify = opts.state_notify ~= false
 	-- Per-state notification copy, level and bell (see README "Notifications")
@@ -1553,6 +1627,9 @@ function M.setup(opts)
 		hl = opts.hl,
 		-- Dashboard keymap overrides; false unbinds a name (see ask_agent.dashboard.KEYS)
 		keys = opts.keys,
+		-- Muted second line under each agent: model, tokens, cost, live changes
+		details = opts.details,
+		details_format = opts.details_format,
 	}
 	-- How long finished tasks stay in the journal (one per agent always stays)
 	if type(opts.task_ttl) == "number" and opts.task_ttl > 0 then
@@ -1627,9 +1704,11 @@ function M.setup(opts)
 		width = vopts.width,
 		height = vopts.height,
 	}
-	state.auto_view = vopts.auto_view == true and function(rec)
-		return M.view(rec.target, { key = rec.key, close_on_unblocked = true })
-	end or nil
+	state.auto_view = vopts.auto_view == true
+			and function(rec)
+				return M.view(rec.target, { key = rec.key, close_on_unblocked = true })
+			end
+		or nil
 	state.start(opts.state_interval or 2000)
 	local grp = vim.api.nvim_create_augroup("AskAgentState", { clear = true })
 	vim.api.nvim_create_autocmd("VimLeavePre", {
@@ -1656,7 +1735,16 @@ function M.setup(opts)
 			require("ask_agent.aliases").setup(opts.aliases)
 		end)
 	end
+	pcall(function()
+		local a = require("ask_agent.aliases")
+		if a.cleanup then
+			a.cleanup()
+		end
+	end)
 
+	-- Companion deployment (pi extension / Claude hook): idempotent, only into existing
+	-- agent dirs, never clobbers user files. `integrations = false` turns it off.
+	require("ask_agent.integrations").setup(opts.integrations)
 	require("ask_agent.commands").install({
 		api = M,
 		icon_prefix = icon_prefix,

@@ -31,10 +31,12 @@ local ui = require("ask_agent.ui")
 local icons = require("ask_agent.icons")
 local context = require("ask_agent.context")
 local changes = require("ask_agent.changes")
+local anchors = require("ask_agent.anchors")
 
 local M = {}
 
 local NS = vim.api.nvim_create_namespace("ask_agent.dashboard")
+local NS_CURSOR = vim.api.nvim_create_namespace("ask_agent.dashboard.cursor")
 local HL = {
 	blocked = "DiagnosticWarn",
 	done = "DiagnosticOk",
@@ -71,7 +73,16 @@ local STATE_SHORT = {
 }
 local TASK_SHORT = { queued = "queued", running = "sent", done = "done", error = "error" }
 
-local cfg = { tree_lines = true, running_line = "dash", task_limit = 5, groups = true, rail = true, keys = {} }
+local cfg = {
+	tree_lines = true,
+	running_line = "dash",
+	task_limit = 5,
+	groups = true,
+	rail = true,
+	keys = {},
+	details = { model = true, tokens = true, cost = true, changes = true },
+	details_format = nil,
+}
 
 -- declared here because render() (above the key table) draws the winbar hint
 local KEYS, keys_of, key_label
@@ -260,6 +271,222 @@ local function tasks_of(rec, queued)
 	return out
 end
 
+---@param n number
+---@return string
+local function short_tokens(n)
+	if n >= 1e6 then
+		return ("%.1fM"):format(n / 1e6)
+	elseif n >= 1000 then
+		return ("%.1fk"):format(n / 1000)
+	end
+	return ("%d"):format(math.floor(n + 0.5))
+end
+
+---@param n number
+---@return string
+local function money(n)
+	if n >= 0.01 then
+		return ("$%.2f"):format(n)
+	elseif n >= 0.0001 then
+		return ("$%.4f"):format(n)
+	end
+	return ("$%.6f"):format(n)
+end
+
+local META_HL = {
+	backend = "AskAgentMetaBackend",
+	model = "AskAgentMetaModel",
+	tokens = "AskAgentMetaTokens",
+	cost = "AskAgentMetaCost",
+	changes = "AskAgentMetaChanges",
+}
+
+---@param key string
+---@param fallback string
+---@return string
+local function tree_glyph(key, fallback)
+	return icons.ui("tree", key) or fallback
+end
+
+---The muted row under the root directory: what backend/model it runs, how much
+---the session has cost, and what it has changed this turn. Always one row, with
+---a useful fallback (blocked message) for backends without meta.
+---@param rec table
+---@param L table layout
+---@param guide boolean draw the vertical tree guide under the fold glyph
+---@return string line, table[] marks
+local function detail_line(rec, L, guide)
+	local d = cfg.details or {}
+	local meta = rec.meta or {}
+	local gut = L.rail and (RAIL .. " ") or ""
+	local prefix = gut .. (guide and (tree_glyph("vertical", "│") .. " ") or "  ")
+	local maxw = math.max(0, L.width - vim.fn.strdisplaywidth(prefix))
+
+	local function icon_for(key)
+		local icon = icons.ui("meta", key)
+		if type(icon) == "string" and icon ~= "" then
+			return icon
+		end
+		return nil
+	end
+	local function part_text(key, value)
+		local icon = icon_for(key)
+		return icon and (icon .. " " .. value) or value
+	end
+
+	local head = {}
+	if rec.backend and rec.backend ~= "" then
+		head[#head + 1] = { "backend", rec.backend }
+	end
+	if d.model ~= false and meta.model then
+		head[#head + 1] = { "model", meta.model }
+	end
+	local tokens = meta.tokens
+	local token_str
+	if d.tokens ~= false and type(tokens) == "table" then
+		local input = (tokens.input or 0) + (tokens.cache_read or 0) + (tokens.cache_write or 0)
+		local output = tokens.output or 0
+		if input > 0 or output > 0 then
+			token_str = short_tokens(input) .. "↑ " .. short_tokens(output) .. "↓"
+		end
+	end
+	local cost_str
+	if d.cost ~= false and type(meta.cost) == "number" and meta.cost > 0 then
+		cost_str = money(meta.cost)
+	end
+	local change_str
+	if L.width >= 40 and d.changes ~= false then
+		local live = changes.text(rec.key)
+		if live ~= "" then
+			change_str = live
+		end
+	end
+	local has_meta = meta.model ~= nil or meta.tokens ~= nil or meta.cost ~= nil
+	local fallback = {}
+	if not has_meta and rec.state == "blocked" and rec.msg and rec.msg ~= "" then
+		fallback[#fallback + 1] = rec.msg
+	end
+
+	local function compose(with_tokens, with_changes, with_backend_name)
+		local r = row()
+		local first = true
+		local function push(kind, value)
+			if not first then
+				r.add(" · ", "Comment")
+			end
+			first = false
+			r.add(part_text(kind, value), META_HL[kind] or "Comment")
+		end
+		for _, item in ipairs(head) do
+			local kind, value = item[1], item[2]
+			if kind == "backend" and with_backend_name == false then
+				local icon = icon_for(kind)
+				if icon then
+					if not first then
+						r.add(" · ", "Comment")
+					end
+					first = false
+					r.add(icon, META_HL[kind] or "Comment")
+				end
+			else
+				push(kind, value)
+			end
+		end
+		if with_tokens and token_str then
+			push("tokens", token_str)
+		end
+		if cost_str then
+			push("cost", cost_str)
+		end
+		if with_changes and change_str then
+			push("changes", change_str)
+		end
+		for _, text in ipairs(fallback) do
+			if not first then
+				r.add(" · ", "Comment")
+			end
+			first = false
+			r.add(text, "Comment")
+		end
+		return r.text(), r.marks
+	end
+
+	local text, marks
+	if type(cfg.details_format) == "function" then
+		local ok, out = pcall(cfg.details_format, rec)
+		if ok and type(out) == "string" then
+			text = out
+		end
+	end
+	if text == nil then
+		local options = { { true, true, true }, { false, true, true }, { false, false, true }, { false, false, false } }
+		for _, opt in ipairs(options) do
+			local candidate, cm = compose(opt[1], opt[2], opt[3])
+			if vim.fn.strdisplaywidth(candidate) <= maxw then
+				text, marks = candidate, cm
+				break
+			end
+		end
+		if text == nil then
+			local candidate, cm = compose(false, false, false)
+			text = fit(candidate, maxw)
+			local limit = #text
+			marks = {}
+			for _, mark in ipairs(cm) do
+				if mark[1] < limit then
+					marks[#marks + 1] = { mark[1], math.min(mark[2], limit), mark[3] }
+				end
+			end
+		end
+	end
+	local fitted = text == "" and "" or fit(text, maxw)
+	if fitted == "" then
+		return "", {}
+	end
+	local line = prefix .. fitted
+	local out = {}
+	for _, mark in ipairs(marks or {}) do
+		if mark[1] < #fitted then
+			out[#out + 1] = { #prefix + mark[1], #prefix + math.min(mark[2], #fitted), mark[3] }
+		end
+	end
+	if guide then
+		out[#out + 1] = { #gut, #gut + #tree_glyph("vertical", "│"), "AskAgentTree" }
+	end
+	if #out == 0 then
+		out[#out + 1] = { #prefix, #line, "Comment" }
+	end
+	return line, out
+end
+---The root directory row: tells apart two agents with the same name/backend in
+---different projects. Displayed from $HOME as `~` and truncated like other rows.
+---@param rec table
+---@param L table layout
+---@param guide boolean draw the vertical tree guide under the fold glyph
+---@return string|nil line, table[] marks
+local function cwd_line(rec, L, guide)
+	local cwd = rec.target and rec.target.cwd
+	if type(cwd) ~= "string" or cwd == "" then
+		return nil, {}
+	end
+	local gut = L.rail and (RAIL .. " ") or ""
+	local indent = gut .. (guide and (tree_glyph("vertical", "│") .. " ") or "  ")
+	local icon = icons.ui("folder") or "󰉋"
+	local prefix = indent .. icon .. " "
+	local path = vim.fn.fnamemodify(cwd, ":~")
+	local line = prefix .. fit(path, math.max(0, L.width - vim.fn.strdisplaywidth(prefix)))
+	if line == "" or #line <= #prefix then
+		return nil, {}
+	end
+	local marks = {}
+	if guide then
+		marks[#marks + 1] = { #gut, #gut + #tree_glyph("vertical", "│"), "AskAgentTree" }
+	end
+	marks[#marks + 1] = { #indent, #indent + #icon, "AskAgentFolder" }
+	marks[#marks + 1] = { #prefix, #line, "AskAgentFolder" }
+	return line, marks
+end
+
 ---@param rec table
 ---@param L table layout (see render)
 ---@param now integer
@@ -288,16 +515,6 @@ local function agent_line(rec, L, now, n)
 		r.add(" " .. pad(fit(agent_state_text(rec), L.state_w), L.state_w), "Comment")
 	end
 	local right = age(now - (rec.since or now))
-	-- What it has changed so far this turn (changes.lua): the answer to "what is it
-	-- doing" without leaving the editor. Only present while it is being followed.
-	-- ...but only when there is room: on a narrow sidebar the name is more important
-	local live = L.width >= 40 and changes.text(rec.key) or ""
-	if live ~= "" then
-		right = live .. "  " .. right
-	end
-	if L.backend then
-		right = rec.backend .. "  " .. right
-	end
 	local line = place(r.text(), nil, right, L.width)
 	local marks = r.marks
 	if rec.state == "done" and not rec.unread then
@@ -307,21 +524,11 @@ local function agent_line(rec, L, now, n)
 	return line, marks, fold_start, fold_start + #fold
 end
 
----@param key string
----@param fallback string
----@return string
-local function tree_glyph(key, fallback)
-	return icons.ui("tree", key) or fallback
-end
-
----Prefix of a task row: a rail under the agent's fold glyph, then the branch and
----horizontal. The rail is what makes the agent -> tasks connection continuous
----instead of two separate segments; the running path is painted over it as well.
+---Prefix of a task row: the branch starts under the agent's fold glyph, with
+---the horizontal reaching towards the task glyph. The running path paints over
+---this connector as well.
 ---@param i integer 1-based sibling index
 ---@param n integer number of siblings
----@param use_lines boolean
----@param i integer row index among the visible tasks
----@param n integer how many tasks are visible
 ---@param L table layout
 ---@return string prefix, integer branch_bytes, integer horiz_bytes
 local function task_prefix(i, n, L)
@@ -329,10 +536,9 @@ local function task_prefix(i, n, L)
 	if not L.lines then
 		return gut .. "  ", 0, 0
 	end
-	local rail = "  "
 	local branch = (i == n) and tree_glyph("corner", "└") or tree_glyph("branch", "├")
 	local horiz = tree_glyph("horizontal", "─")
-	return gut .. rail .. branch .. horiz .. " ", #gut + #rail + #branch, #horiz
+	return gut .. branch .. horiz .. " ", #gut + #branch, #horiz
 end
 
 ---"file.lua:42" for a row that can be jumped to, or nil.
@@ -413,10 +619,12 @@ local function task_line(node, L, now, i, n, run)
 	local marks = r.marks
 	if L.lines then
 		if run and i <= run.at then
-			-- the pulse walks from the agent's fold cell down to the task
-			marks[#marks + 1] = { 0, branch_bytes, run_shade(i, run.total) }
+			-- the pulse walks from the agent's fold cell down through the header
+			-- guides and task rows to the running task
+			local cell = (run.header or 0) + i
+			marks[#marks + 1] = { 0, branch_bytes, run_shade(cell, run.total) }
 			if i == run.at and horiz_bytes > 0 then
-				marks[#marks + 1] = { branch_bytes, branch_bytes + horiz_bytes, run_shade(i + 1, run.total) }
+				marks[#marks + 1] = { branch_bytes, branch_bytes + horiz_bytes, run_shade(cell + 1, run.total) }
 			end
 		else
 			marks[#marks + 1] = { 0, branch_bytes + horiz_bytes, "AskAgentTree" }
@@ -433,6 +641,12 @@ function ensure_tree_hl()
 		return
 	end
 	tree_hl_ready = true
+	vim.api.nvim_set_hl(0, "AskAgentFolder", { link = "Directory", default = true })
+	vim.api.nvim_set_hl(0, "AskAgentMetaBackend", { link = "Type", default = true })
+	vim.api.nvim_set_hl(0, "AskAgentMetaModel", { link = "Identifier", default = true })
+	vim.api.nvim_set_hl(0, "AskAgentMetaTokens", { link = "Number", default = true })
+	vim.api.nvim_set_hl(0, "AskAgentMetaCost", { link = "Special", default = true })
+	vim.api.nvim_set_hl(0, "AskAgentMetaChanges", { link = "DiagnosticOk", default = true })
 	vim.api.nvim_set_hl(0, "AskAgentTree", { link = "Comment", default = true })
 	vim.api.nvim_set_hl(0, "AskAgentGroup", { link = "Comment", bold = true, default = true })
 end
@@ -481,6 +695,107 @@ function run_shade(i, n)
 		return RUN_HL[2]
 	end
 	return RUN_HL[1]
+end
+
+---@param node table|nil
+---@return boolean
+local function actionable(node)
+	return type(node) == "table" and node.kind ~= nil and not node.detail
+end
+
+---Stable identity of a row's logical node, so a redraw can keep the cursor on
+---the same agent/task instead of the same physical line number.
+---@param node table|nil
+---@return string|nil
+local function node_identity(node)
+	if type(node) ~= "table" then
+		return nil
+	end
+	if node.kind == "agent" then
+		return "agent:" .. tostring(node.rec and node.rec.key)
+	end
+	if node.kind == "more" then
+		return "more:" .. tostring(node.rec and node.rec.key)
+	end
+	if node.kind == "queued" then
+		local entry = node.entry or {}
+		return "queued:" .. tostring(entry.id or entry.index)
+	end
+	if node.task then
+		local task = node.task
+		return "task:" .. tostring(task.task_id or (tostring(task.ts or "") .. ":" .. tostring(task.text or "")))
+	end
+	return nil
+end
+
+---The agent is a two-line block: its primary row plus the muted detail row below.
+---@param line integer 1-based physical line
+---@return integer first, integer last
+local function block_span(line)
+	local node = rows[line]
+	if type(node) ~= "table" then
+		return line, line
+	end
+	if node.detail and node.primary then
+		line = node.primary
+		node = rows[line] or node
+	end
+	if node.kind == "agent" and not node.detail then
+		local last = line
+		while true do
+			local below = rows[last + 1]
+			if type(below) == "table" and below.detail and below.primary == line then
+				last = last + 1
+			else
+				break
+			end
+		end
+		return line, last
+	end
+	return line, line
+end
+
+---Paint the whole logical row (two lines for an agent, one for a task) with the
+---selection background and keep the cursor off the detail row.
+local function highlight_cursor()
+	if not (buf and vim.api.nvim_buf_is_valid(buf)) then
+		return
+	end
+	vim.api.nvim_buf_clear_namespace(buf, NS_CURSOR, 0, -1)
+	if not (win and vim.api.nvim_win_is_valid(win)) then
+		return
+	end
+	local line = vim.api.nvim_win_get_cursor(win)[1]
+	local node = rows[line]
+	if type(node) ~= "table" then
+		return
+	end
+	local first, last = block_span(line)
+	if not actionable(node) and not (node.detail and rows[first] and actionable(rows[first])) then
+		return
+	end
+	vim.api.nvim_set_hl(0, "AskAgentCursor", { link = "CursorLine", default = true })
+	for i = first, last do
+		pcall(vim.api.nvim_buf_set_extmark, buf, NS_CURSOR, i - 1, 0, {
+			line_hl_group = "AskAgentCursor",
+			priority = 50,
+		})
+	end
+end
+
+---Move the cursor between logical rows, skipping detail rows, blank lines and
+---group headings.
+---@param delta integer
+local function move_node(delta)
+	local line = vim.api.nvim_win_get_cursor(0)[1]
+	local i = line + delta
+	while i >= 1 and i <= #rows do
+		if actionable(rows[i]) then
+			vim.api.nvim_win_set_cursor(0, { i, 0 })
+			return
+		end
+		i = i + delta
+	end
 end
 
 local ensure_timer
@@ -552,7 +867,7 @@ local function render()
 		L.anchor_w = math.min(w, width >= WIDE_WIDTH and 18 or 12)
 	end
 	local room = width - (L.rail and 2 or 0)
-	local overhead = (L.lines and 4 or 2) + 2 + (L.show_state and (1 + L.state_w) or 0) + 1
+	local overhead = (L.lines and 3 or 2) + 2 + (L.show_state and (1 + L.state_w) or 0) + 1
 	local right_w = 5 + (L.backend and 10 or 0)
 	local budget = room - overhead - right_w - (L.anchor_w > 0 and (L.anchor_w + 2) or 0)
 	L.state_w = math.max(4, L.state_w)
@@ -569,10 +884,10 @@ local function render()
 		working = working or rec.state == "working"
 		local children = tasks_of(rec, queued)
 		local show_children = not collapsed[rec.key]
+		local has_guide = L.lines and show_children and counts[rec.key] > 0
 		local line, m, fold_start, fold_stop = agent_line(rec, L, now, counts[rec.key])
 		-- The running task sorts first, so the path is usually just the agent's
-		-- fold cell plus that one row's branch; it still reads as a link because
-		-- the pulse travels between them.
+		-- fold cell, the continuous header guide and that one row's branch.
 		local running
 		if L.lines and cfg.running_line ~= "off" and show_children then
 			for i, node in ipairs(children) do
@@ -582,11 +897,31 @@ local function render()
 				end
 			end
 		end
-		local run_total = running and (running + 2) or 0
+		local cline, cm = cwd_line(rec, L, has_guide)
+		local dline, dm = detail_line(rec, L, has_guide)
+		local detail_rows = (cline and 1 or 0) + (dline ~= "" and 1 or 0)
+		local run_total = running and (running + detail_rows + 2) or 0
 		if running then
 			m[#m + 1] = { fold_start, fold_stop, run_shade(0, run_total) }
 		end
+		local agent_row = #lines + 1
 		lines[#lines + 1], map[#map + 1], marks[#marks + 1] = line, { kind = "agent", rec = rec }, m
+		local gut = L.rail and (RAIL .. " ") or ""
+		local vbytes = #tree_glyph("vertical", "│")
+		local cell = 1
+		if cline then
+			if running then
+				cm[#cm + 1] = { #gut, #gut + vbytes, run_shade(cell, run_total) }
+			end
+			cell = cell + 1
+			lines[#lines + 1], map[#map + 1], marks[#marks + 1] =
+				cline, { kind = "agent", rec = rec, detail = true, primary = agent_row }, cm
+		end
+		if running and dline ~= "" then
+			dm[#dm + 1] = { #gut, #gut + vbytes, run_shade(cell, run_total) }
+		end
+		lines[#lines + 1], map[#map + 1], marks[#marks + 1] =
+			dline, { kind = "agent", rec = rec, detail = true, primary = agent_row }, dm
 		if not show_children then
 			return
 		end
@@ -599,7 +934,7 @@ local function render()
 			end
 		end
 		local n = #visible
-		local run = running and { at = running, total = run_total } or nil
+		local run = running and { at = running, total = run_total, header = detail_rows } or nil
 		for i, node in ipairs(visible) do
 			node.rec = rec
 			local tline, tm = task_line(node, L, now, i, n, run)
@@ -670,10 +1005,49 @@ local function render()
 		end
 	end
 	vim.bo[buf].modifiable = false
+	-- remember the logical node before swapping the row map, then put the cursor
+	-- back on that node's first line (or the nearest actionable row if it vanished)
+	local old_cur = { 1, 0 }
+	local old_node
+	local old_identity
+	if win and vim.api.nvim_win_is_valid(win) then
+		old_cur = vim.api.nvim_win_get_cursor(win)
+		old_node = rows[old_cur[1]]
+		old_identity = node_identity(old_node)
+	end
 	rows = map
 	if win and vim.api.nvim_win_is_valid(win) then
-		local cur = vim.api.nvim_win_get_cursor(win)
-		vim.api.nvim_win_set_cursor(win, { math.min(cur[1], math.max(1, #map)), cur[2] })
+		local target
+		if old_identity then
+			for i, node in ipairs(map) do
+				if type(node) == "table" and not node.detail and node_identity(node) == old_identity then
+					target = i
+					break
+				end
+			end
+		end
+		if not target then
+			local around = math.max(1, math.min(old_cur[1], math.max(1, #map)))
+			for offset = 0, #map do
+				local a = around - offset
+				if a >= 1 and actionable(map[a]) then
+					target = a
+					break
+				end
+				local b = around + offset
+				if b <= #map and actionable(map[b]) then
+					target = b
+					break
+				end
+			end
+		end
+		target = target or math.min(old_cur[1], math.max(1, #map))
+		local target_node = map[target]
+		if type(target_node) == "table" and target_node.detail and target_node.primary then
+			target = target_node.primary
+		end
+		vim.api.nvim_win_set_cursor(win, { math.max(1, math.min(target, math.max(1, #map))), old_cur[2] })
+		highlight_cursor()
 		-- the same counts the statusline shows: one implementation, one truth
 		local flags = state.statusline()
 		local title = ("%s ask-agent · %d"):format(icons.header(), #shown)
@@ -782,9 +1156,29 @@ local function node_anchor(node)
 	return nil, false
 end
 
+---Make a task's anchor current before acting on it. Its source plugin (todo2, ...)
+---moved the anchor when the file changed, but the journal only has the dispatch-time
+---snapshot; ask the resolver and persist the fresh location.
 ---@param node table
-local function jump_node(node)
-	local anchor = node_anchor(node)
+---@param anchor table|nil
+---@return table|nil anchor
+local function refresh_anchor(node, anchor)
+	local task = node.task
+	if not task or type(task.correlation) ~= "table" then
+		return anchor
+	end
+	local fresh = anchors.resolve(task.correlation, anchor)
+	if not fresh then
+		return anchor
+	end
+	state.update_anchor(task.correlation, fresh)
+	return fresh
+end
+
+---@param node table
+---@param anchor table|nil
+local function jump_node(node, anchor)
+	anchor = refresh_anchor(node, anchor or node_anchor(node))
 	if not anchor then
 		notify.notify("[ask_agent] This row has no code anchor", vim.log.levels.INFO)
 		return
@@ -821,13 +1215,14 @@ local function open_node(node)
 		view_agent(node.rec)
 		return
 	end
+	anchor = refresh_anchor(node, anchor)
 	if not anchor then
 		-- a task sent from this very sidebar has no anchor: the agent's window is the best we can do
 		notify.notify("[ask_agent] No anchor for this task — opening the agent instead", vim.log.levels.INFO)
 		view_agent(node.rec)
 		return
 	end
-	jump_node(node)
+	jump_node(node, anchor)
 end
 
 ---Dismiss a dead agent — but never while questions are still routed to it,
@@ -867,7 +1262,7 @@ end
 -- Keys, in the order they appear in the help float. `name` is what
 -- `setup({ keys = { ... } })` overrides; a name bound to `false`
 -- is not mapped at all. Semantics first: `R` renames (R), `v` views the diff,
--- `y` yanks, `r` refreshes, `s` sends, `C` cancels, `d` deletes/dismisses, `J` jumps.
+-- `y` yanks, `r` refreshes, `s` sends, `C` cancels, `d` deletes a queued task / dismisses an agent, `J` jumps.
 KEYS = {
 	{ "help", "?", "Show these keys" },
 	{
@@ -880,7 +1275,7 @@ KEYS = {
 	{ "send_queue", "S", "Send every queued question routed to it" },
 	{ "ack", "a", "Acknowledge a done/blocked agent" },
 	{ "cancel", "C", "Cancel the agent's running turn (backends that can, e.g. deck)" },
-	{ "dismiss", "d", "Delete the queued task · dismiss a dead agent" },
+	{ "dismiss", "d", "Delete a queued task · dismiss an agent" },
 	{ "rename", "R", "Rename an agent (empty restores the directory name)" },
 	{ "diff", "v", "Diff: the turn behind that task · the whole worktree for an agent" },
 	{ "answer", "o", "Answer: the question and what the agent said back (results = true)" },
@@ -1016,6 +1411,38 @@ end
 
 local function attach(bufnr)
 	local opts_buf = { buffer = bufnr, nowait = true, silent = true }
+
+	-- Keep the cursor on the agent's primary row even after a mouse click on the
+	-- detail row, and repaint the whole-block highlight as it moves.
+	vim.api.nvim_create_autocmd("CursorMoved", {
+		buffer = bufnr,
+		callback = function()
+			if not (win and vim.api.nvim_win_is_valid(win)) or vim.api.nvim_get_current_win() ~= win then
+				return
+			end
+			local cur = vim.api.nvim_win_get_cursor(win)
+			local node = rows[cur[1]]
+			if type(node) == "table" and node.detail and node.primary then
+				vim.api.nvim_win_set_cursor(win, { node.primary, cur[2] })
+				highlight_cursor()
+				return
+			end
+			highlight_cursor()
+		end,
+	})
+	vim.keymap.set("n", "j", function()
+		move_node(1)
+	end, opts_buf)
+	vim.keymap.set("n", "k", function()
+		move_node(-1)
+	end, opts_buf)
+	vim.keymap.set("n", "<Down>", function()
+		move_node(1)
+	end, opts_buf)
+	vim.keymap.set("n", "<Up>", function()
+		move_node(-1)
+	end, opts_buf)
+
 	local function with(kind, fn)
 		return function()
 			local node = current()
@@ -1202,7 +1629,9 @@ end
 ---Dashboard appearance knobs (setup-level; per-call :AskAgentDashboard opts win).
 ---@param o { tree_lines?: boolean, running_line?: "dash"|"pulse"|"static"|"off", task_limit?: integer,
 ---          groups?: boolean, rail?: boolean, hl?: table<string, string>,
----          keys?: table<string, string|string[]|false> }|nil
+---          keys?: table<string, string|string[]|false>,
+---          details?: boolean|{ model?: boolean, tokens?: boolean, cost?: boolean, changes?: boolean },
+---          details_format?: fun(rec: table): string|nil }|nil
 function M.configure(o)
 	if type(o) ~= "table" then
 		return
@@ -1236,6 +1665,46 @@ function M.configure(o)
 		-- merge, so a per-call :AskAgentDashboard keys = {...} does not wipe setup()
 		cfg.keys = vim.tbl_extend("force", cfg.keys, o.keys)
 	end
+	if o.details ~= nil then
+		if type(o.details) == "boolean" then
+			cfg.details = o.details and { model = true, tokens = true, cost = true, changes = true }
+				or { model = false, tokens = false, cost = false, changes = false }
+		elseif type(o.details) == "table" then
+			cfg.details = vim.tbl_extend("force", cfg.details, o.details)
+		end
+	end
+	if o.details_format ~= nil then
+		cfg.details_format = type(o.details_format) == "function" and o.details_format or nil
+	end
+end
+
+local hidden_cursor_saved
+
+---Hide the real terminal cursor while the dashboard is focused: selection is shown
+---by the block highlight, so the cursor itself is just noise. Nvim hides the TUI
+---cursor when the cursor highlight group has blend=100 (see :h tui-cursor-shape);
+---the user's 'guicursor' is restored as soon as another window takes focus.
+local function hide_dashboard_cursor()
+	if hidden_cursor_saved ~= nil then
+		return
+	end
+	-- bold is only there to keep nvim_set_hl from discarding a blend-only group
+	vim.api.nvim_set_hl(0, "AskAgentHiddenCursor", { blend = 100, bold = true })
+	hidden_cursor_saved = vim.o.guicursor
+	vim.o.guicursor = "a:block-AskAgentHiddenCursor"
+end
+
+local function restore_dashboard_cursor()
+	if hidden_cursor_saved == nil then
+		return
+	end
+	vim.o.guicursor = hidden_cursor_saved
+	hidden_cursor_saved = nil
+end
+
+---@return boolean
+local function dashboard_focused()
+	return win ~= nil and vim.api.nvim_win_is_valid(win) and vim.api.nvim_get_current_win() == win
 end
 
 ---Open (or focus) the sidebar.
@@ -1265,6 +1734,24 @@ function M.open(callbacks, o)
 	vim.bo[buf].buftype, vim.bo[buf].bufhidden = "nofile", "wipe"
 	vim.bo[buf].swapfile, vim.bo[buf].buflisted = false, false
 	vim.bo[buf].filetype = "ask-agent-dashboard"
+	-- smear-cursor.nvim animates the cursor on CursorMoved; the sidebar already
+	-- paints a whole-row selection block and hides the real cursor, so a smear
+	-- trail there is just noise (and its guicursor writes fight ours).
+	-- Register our filetype in its disabled list when it is already loaded.
+	local ok_smear, smear_config = pcall(require, "smear_cursor.config")
+	if ok_smear and type(smear_config) == "table" and type(smear_config.filetypes_disabled) == "table" then
+		local disabled = smear_config.filetypes_disabled
+		local present = false
+		for _, ft in ipairs(disabled) do
+			if ft == "ask-agent-dashboard" then
+				present = true
+				break
+			end
+		end
+		if not present then
+			disabled[#disabled + 1] = "ask-agent-dashboard"
+		end
+	end
 	vim.bo[buf].modifiable = false
 	vim.api.nvim_buf_set_name(buf, "ask-agent://dashboard")
 	-- The sidebar overrides number/signcolumn/winbar window-locally, and a jump
@@ -1275,18 +1762,41 @@ function M.open(callbacks, o)
 	vim.api.nvim_win_set_buf(win, buf)
 	vim.api.nvim_win_set_width(win, opts.width)
 	vim.wo[win].winfixwidth = true
+	-- Keep the sidebar a plain text surface: no line numbers/signs/statuscolumn,
+	-- no colorcolumn/folds/conceal, no list-mode whitespace, no cursorline.
+	-- This also neutralises the common UI plugins on this buffer.
 	vim.wo[win].number, vim.wo[win].relativenumber = false, false
 	vim.wo[win].signcolumn, vim.wo[win].foldcolumn = "no", "0"
+	vim.wo[win].statuscolumn = ""
 	vim.wo[win].spell, vim.wo[win].wrap = false, false
-	vim.wo[win].cursorline = true
+	vim.wo[win].linebreak, vim.wo[win].breakindent = false, false
+	vim.wo[win].list = false
+	vim.wo[win].cursorline, vim.wo[win].cursorcolumn = false, false
+	vim.wo[win].colorcolumn = ""
+	vim.wo[win].foldenable = false
+	vim.wo[win].conceallevel, vim.wo[win].concealcursor = 0, ""
+	vim.wo[win].scrolloff, vim.wo[win].sidescrolloff = 0, 0
+	vim.b[buf].miniindentscope_disable = true
 	attach(buf)
 	local group = vim.api.nvim_create_augroup("AskAgentDashboard", { clear = true })
 	vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, {
 		group = group,
 		callback = render,
 	})
+	vim.api.nvim_create_autocmd({ "WinEnter", "WinLeave" }, {
+		group = group,
+		callback = function()
+			if dashboard_focused() then
+				hide_dashboard_cursor()
+			else
+				restore_dashboard_cursor()
+			end
+		end,
+	})
+	hide_dashboard_cursor()
 	vim.api.nvim_buf_attach(buf, false, {
 		on_detach = function()
+			restore_dashboard_cursor()
 			pcall(vim.api.nvim_del_augroup_by_id, group)
 			buf, win = nil, nil
 			if timer then

@@ -54,6 +54,8 @@ end
 
 -- Extmark namespace for the map buffer (backgrounds/highlights rely on it)
 local NS = api.nvim_create_namespace("ai_map")
+-- Number of distinct pane colors defined by define_hl(); geometry entries cycle through them.
+local pane_color_count = 0
 
 --- Colors: mirror the terminal panel palette (tab-terminal) so the map keeps
 --- the same canvas/pane hierarchy even when that plugin is not installed.
@@ -79,6 +81,10 @@ end
 
 local function define_hl()
 	local p = palette()
+	local function pick(name, attr)
+		local ok, got = pcall(api.nvim_get_hl, 0, { name = name, link = false })
+		return ok and type(got) == "table" and got[attr] or nil
+	end
 	---@param a integer|string|nil
 	---@param b integer|string|nil
 	---@param ratio number weight of b
@@ -121,19 +127,66 @@ local function define_hl()
 	local chip_bg = blend(bar_strip, fg, 0.13) or panel
 	local chip_fg = blend(bar_strip, fg, 0.55) or fg
 	api.nvim_set_hl(0, "AiMapBg", { bg = bar_strip, fg = dim })
-	api.nvim_set_hl(0, "AiMapPane", { bg = chip_bg, fg = dim })
-	api.nvim_set_hl(0, "AiMapAgent", { bg = blend(chip_bg, green, 0.10), fg = green })
-	api.nvim_set_hl(0, "AiMapSel", { bg = blend(chip_bg, green, 0.34), fg = green, bold = true })
-	-- Floating panes (panes floated out of the tiled layer) are slightly brighter so the overlap hierarchy is visible
-	api.nvim_set_hl(0, "AiMapFloat", { bg = blend(chip_bg, chip_fg, 0.12), fg = dim })
-	api.nvim_set_hl(
-		0,
-		"AiMapFloatSel",
-		{ bg = blend(blend(chip_bg, chip_fg, 0.12), green, 0.34), fg = green, bold = true }
-	)
-	-- Pane frames: foreground only, so the pane's own background (selection included) still
-	-- shows through the box-drawing characters.
-	api.nvim_set_hl(0, "AiMapEdge", { fg = blend(chip_bg, chip_fg, 0.30) or chip_fg })
+	-- One distinct color per pane instead of box-drawing lines: each pane's background
+	-- is tinted with its own hue, with stronger variants for agent cells and selection.
+	local seen = {}
+	local pane_colors = {}
+	local function add_color(c)
+		if c and not seen[c] then
+			seen[c] = true
+			pane_colors[#pane_colors + 1] = c
+		end
+	end
+	for _, name in ipairs({
+		"DiagnosticError",
+		"DiagnosticWarn",
+		"DiagnosticInfo",
+		"DiagnosticOk",
+		"Function",
+		"Special",
+		"Statement",
+		"Type",
+	}) do
+		add_color(pick(name, "fg"))
+	end
+	for _, c in ipairs({ 0xf38ba8, 0x89b4fa, 0xa6e3a1, 0xf9e2af, 0xcba6f7, 0x94e2d5, 0x89dceb, 0xfab387 }) do
+		add_color(c)
+	end
+	pane_color_count = #pane_colors
+	for i, c in ipairs(pane_colors) do
+		local pane_bg = blend(chip_bg, c, 0.20)
+		local agent_bg = blend(chip_bg, c, 0.36)
+		local sel_bg = blend(blend(chip_bg, c, 0.58), green, 0.22)
+		api.nvim_set_hl(0, "AiMapPane" .. i, { bg = pane_bg, fg = dim })
+		api.nvim_set_hl(0, "AiMapAgent" .. i, { bg = agent_bg, fg = blend(c, chip_fg, 0.30) })
+		api.nvim_set_hl(0, "AiMapSel" .. i, {
+			bg = sel_bg,
+			fg = blend(c, chip_fg, 0.16),
+			bold = true,
+		})
+		-- Floating panes (panes floated out of the tiled layer) are slightly brighter so the overlap hierarchy is visible
+		api.nvim_set_hl(0, "AiMapFloat" .. i, { bg = blend(pane_bg, chip_fg, 0.14), fg = dim })
+		api.nvim_set_hl(0, "AiMapFloatAgent" .. i, {
+			bg = blend(agent_bg, chip_fg, 0.14),
+			fg = blend(c, chip_fg, 0.30),
+		})
+		api.nvim_set_hl(0, "AiMapFloatSel" .. i, {
+			bg = blend(sel_bg, chip_fg, 0.14),
+			fg = blend(c, chip_fg, 0.16),
+			bold = true,
+		})
+	end
+	-- Keep the unnumbered groups as defaults for consumers that inspect the old names.
+	local c1 = pane_colors[1]
+	api.nvim_set_hl(0, "AiMapPane", { bg = blend(chip_bg, c1, 0.20), fg = dim })
+	api.nvim_set_hl(0, "AiMapAgent", { bg = blend(chip_bg, c1, 0.36), fg = blend(c1, chip_fg, 0.30) })
+	api.nvim_set_hl(0, "AiMapSel", { bg = blend(blend(chip_bg, c1, 0.58), green, 0.22), fg = blend(c1, chip_fg, 0.16), bold = true })
+	api.nvim_set_hl(0, "AiMapFloat", { bg = blend(blend(chip_bg, c1, 0.20), chip_fg, 0.14), fg = dim })
+	api.nvim_set_hl(0, "AiMapFloatSel", {
+		bg = blend(blend(blend(chip_bg, c1, 0.58), green, 0.22), chip_fg, 0.14),
+		fg = blend(c1, chip_fg, 0.16),
+		bold = true,
+	})
 	-- Tab strip: one row above the layout. The active tab borrows the selection color, so
 	-- "where I am" reads the same as "what I picked"; a busy tab carries a dot.
 	api.nvim_set_hl(0, "AiMapTab", { bg = bar_strip, fg = chip_fg })
@@ -497,60 +550,14 @@ end
 ---@return string
 local function cell_group(t, sel)
 	local float = t.pane.kind == "floating"
+	local idx = t.color or 1
 	if not t.item then
-		return float and "AiMapFloat" or "AiMapPane"
+		return (float and "AiMapFloat" or "AiMapPane") .. idx
 	end
 	if sel == t.item then
-		return float and "AiMapFloatSel" or "AiMapSel"
+		return (float and "AiMapFloatSel" or "AiMapSel") .. idx
 	end
-	return "AiMapAgent"
-end
-
---- Draw the pane's edges, so the tab's split tree reads as splits instead of as one field
--- of background color. Tiled panes share one line per boundary (drawn on the near pane's
--- own edge, nothing on the canvas edge), so a map the size of a postage stamp keeps its
--- cells; a floating pane gets a box instead, because it sits on top of a boundary that is
--- still there underneath.
----@param g table canvas grid
----@param t table geometry entry
----@param right integer last canvas column
----@param bottom integer last layout row
-local function outline(g, t, right, bottom)
-	local x0, x1, y0, y1 = t.x0, t.x1, t.y0, t.y1
-	local group = hl(g[y0][x0].group, "AiMapEdge")
-	local function put(y, x, ch)
-		if g[y] and g[y][x] then
-			g[y][x] = { ch = ch, group = group }
-		end
-	end
-	if t.pane.kind ~= "floating" then
-		if x1 < right then
-			for y = y0, y1 do
-				put(y, x1, "│")
-			end
-		end
-		if y1 < bottom then
-			for x = x0, x1 do
-				put(y1, x, "─")
-			end
-		end
-		return
-	end
-	if x1 - x0 < 1 or y1 - y0 < 1 then
-		return
-	end
-	for x = x0 + 1, x1 - 1 do
-		put(y0, x, "─")
-		put(y1, x, "─")
-	end
-	for y = y0 + 1, y1 - 1 do
-		put(y, x0, "│")
-		put(y, x1, "│")
-	end
-	put(y0, x0, "╭")
-	put(y0, x1, "╮")
-	put(y1, x0, "╰")
-	put(y1, x1, "╯")
+	return (float and "AiMapFloatAgent" or "AiMapAgent") .. idx
 end
 
 local function paint(panes, by_pane, W, H, sel, frame, header, rail)
@@ -565,9 +572,9 @@ local function paint(panes, by_pane, W, H, sel, frame, header, rail)
 	end
 	local hit, owner = {}, {}
 	local clipped = 0
-	for _, t in ipairs(geom) do
+	for i, t in ipairs(geom) do
+		t.color = ((i - 1) % math.max(1, pane_color_count)) + 1
 		fill(g, t.y0, t.y1, t.x0, t.x1, cell_group(t, sel))
-		outline(g, t, W, bottom)
 		for y = t.y0, t.y1 do
 			hit[y] = hit[y] or {}
 			owner[y] = owner[y] or {}
@@ -1128,6 +1135,42 @@ function M.select(opts)
 		end
 	end
 
+	--- Buffer line of a 1-based map row (the canvas holds one line per row).
+	---@param y integer
+	---@return string
+	local function row_line(y)
+		return api.nvim_buf_get_lines(buf, y - 1, y, false)[1] or ""
+	end
+
+	--- 0-based byte column of display cell `x` (1-based) on row `y`.
+	--- The canvas mixes ASCII with multi-byte box-drawing/icon glyphs, so a display column
+	--- is not a byte offset: cursor APIs work in bytes while `hit`/`owner` are in cells.
+	---@param y integer
+	---@param x integer
+	---@return integer
+	local function byte_col(y, x)
+		local line = row_line(y)
+		local used, byte = 0, 0
+		for _, ch in ipairs(vim.fn.split(line, "\\zs")) do
+			local w = vim.fn.strdisplaywidth(ch)
+			if used + w > x - 1 then
+				return byte
+			end
+			used = used + w
+			byte = byte + #ch
+		end
+		return #line
+	end
+
+	--- 1-based display cell under byte column `byte` on row `y`.
+	---@param y integer
+	---@param byte integer
+	---@return integer
+	local function cell_col(y, byte)
+		local line = row_line(y)
+		return vim.fn.strdisplaywidth(line:sub(1, byte)) + 1
+	end
+
 	--- All cells of one candidate, row-major
 	local function item_cells(item)
 		local cells = {}
@@ -1151,7 +1194,7 @@ function M.select(opts)
 		if not cell then
 			return false
 		end
-		pcall(api.nvim_win_set_cursor, win, { cell[1], cell[2] - 1 })
+		pcall(api.nvim_win_set_cursor, win, { cell[1], byte_col(cell[1], cell[2]) })
 		return true
 	end
 
@@ -1183,7 +1226,7 @@ function M.select(opts)
 		if not (ok and pos) then
 			return put(middle(cells))
 		end
-		local cy, cx = pos[1], pos[2] + 1
+		local cy, cx = pos[1], cell_col(pos[1], pos[2])
 		local best, best_d
 		for _, cell in ipairs(cells) do
 			local d = math.abs(cell[1] - cy) + math.abs(cell[2] - cx)
@@ -1252,7 +1295,7 @@ function M.select(opts)
 	local function at_current()
 		local pos = api.nvim_win_get_cursor(win)
 		local list = hit and hit[pos[1]]
-		return list and list[pos[2] + 1] or nil
+		return list and list[cell_col(pos[1], pos[2])] or nil
 	end
 
 	local function current_pane()
@@ -1271,7 +1314,7 @@ function M.select(opts)
 		local dy = (dir == "j" and 1) or (dir == "k" and -1) or 0
 		local dx = (dir == "l" and 1) or (dir == "h" and -1) or 0
 		local pos = api.nvim_win_get_cursor(win)
-		local y, x = pos[1], pos[2] + 1
+		local y, x = pos[1], cell_col(pos[1], pos[2])
 		local from = hit and hit[y] and hit[y][x]
 		while true do
 			y, x = y + dy, x + dx
@@ -1336,7 +1379,7 @@ function M.select(opts)
 				sel = item
 				sel_by_win[tab] = item
 				if exact then
-					pcall(api.nvim_win_set_cursor, win, { y, x - 1 })
+					pcall(api.nvim_win_set_cursor, win, { y, byte_col(y, x) })
 				else
 					-- Leaving the canvas: land on the target's cell nearest the cursor, not its center
 					move_near(item)

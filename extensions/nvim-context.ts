@@ -30,8 +30,12 @@ const REG_DIR = path.join(CACHE_ROOT, "nvim", "pi-ctx");
 /** nvim 侧 lua/ask_agent/init.lua 往里写问题；本扩展在此监听 */
 const ASK_DIR = path.join(CACHE_ROOT, "pi-agent", "ask");
 const PID = process.pid;
+/** 进程启动时间（秒），不是每次写 registry 的当前时间：nvim 用 pid + ts 认实例。 */
+const START_TS = Math.floor(Date.now() / 1000);
 const ASK_SOCK = path.join(ASK_DIR, `${PID}.sock`);
 const ASK_REG = path.join(ASK_DIR, `${PID}.json`);
+/** 与 nvim 侧 integrations.PROTOCOL 对齐的协议版本；新字段只增不改，旧版可忽略。 */
+const PROTOCOL = 1;
 /**
  * 这个 pi 是被 ACP/RPC 客户端（codecompanion 经 pi-acp 用 `pi --mode rpc` 拉起）托管的吗？
  * 是的话会话归那个客户端所有：往这里 sendUserMessage，回复只会流向它，
@@ -47,6 +51,8 @@ const REX_SESSION = process.env.REX_SESSION;
 
 /** nvim 的 context.capture 抓下来的锚点（结构见 lua/ask_agent/context.lua） */
 type AnchorPayload = {
+	/** 抓取问题时所在 nvim 实例的进程号，用于多实例时定位目标 */
+	pid?: number;
 	cwd?: string;
 	root?: string;
 	/** 相对 root 的路径；有它就不用 cwd 相对路径 */
@@ -136,6 +142,7 @@ function renderBlock(a: AnchorPayload): string {
 	out.push(`<nvim-context ${where.join(" · ")}>`);
 	if (a.cwd) out.push(`cwd: ${a.cwd}`);
 	if (a.root) out.push(`root: ${a.root}`);
+	if (a.pid != null) out.push(`pid: ${a.pid}`);
 	if (a.snapshot) {
 		out.push("note: that path is a copy extracted for a diff, not the file in the project — read it, don't edit it");
 	}
@@ -215,6 +222,70 @@ function label(i: Instance): string {
 	return `pid ${i.pid} · ${i.cwd}${f}`;
 }
 
+type UsageTotals = {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	cost: number;
+};
+
+/** pi 的 Usage 或 StudyDeck 风格的不同命名，统一累加到会话总计 */
+function addUsage(total: UsageTotals, usage: any): void {
+	if (!usage || typeof usage !== "object") return;
+	const num = (...values: any[]): number | undefined => {
+		for (const value of values) {
+			const n = Number(value);
+			if (Number.isFinite(n)) return n;
+		}
+		return undefined;
+	};
+	const cost = typeof usage.cost === "object" && usage.cost
+		? num(usage.cost.total, usage.cost.input, usage.cost.output)
+		: num(usage.cost, usage.total_cost, usage.cost_total);
+	total.input += num(usage.input, usage.input_tokens, usage.prompt_tokens) ?? 0;
+	total.output += num(usage.output, usage.output_tokens, usage.completion_tokens) ?? 0;
+	total.cacheRead += num(usage.cacheRead, usage.cache_read, usage.cache_read_input_tokens) ?? 0;
+	total.cacheWrite += num(usage.cacheWrite, usage.cache_write, usage.cache_creation_input_tokens) ?? 0;
+	total.cost += cost ?? 0;
+}
+
+/** 模型标签：`provider/id`，缺失时退回 id */
+function modelInfo(model: any): { model?: string; provider?: string } {
+	if (!model) return {};
+	if (typeof model === "string") return { model };
+	if (typeof model !== "object") return {};
+	const provider = typeof model.provider === "string" ? model.provider : undefined;
+	const id = typeof model.id === "string" ? model.id : typeof model.name === "string" ? model.name : undefined;
+	const label = provider && id ? `${provider}/${id}` : id;
+	return { model: label, provider };
+}
+
+/** 从 session 历史重建当前会话的累计用量（恢复/切换会话时重置） */
+function usageFromEntries(entries: any): { totals: UsageTotals; model?: string; provider?: string } {
+	const totals: UsageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+	let model: string | undefined;
+	let provider: string | undefined;
+	if (!Array.isArray(entries)) return { totals, model, provider };
+	for (const entry of entries) {
+		if (!entry || typeof entry !== "object") continue;
+		if (entry.type === "message" && entry.message?.role === "assistant") {
+			addUsage(totals, entry.message.usage);
+		} else if (entry.type === "usage") {
+			addUsage(totals, entry.usage);
+		} else if (entry.type === "compaction" || entry.type === "branch_summary") {
+			addUsage(totals, entry.usage);
+		} else if (entry.type === "model_change") {
+			const info = modelInfo({ provider: entry.provider, id: entry.modelId });
+			if (info.model) {
+				model = info.model;
+				provider = info.provider;
+			}
+		}
+	}
+	return { totals, model, provider };
+}
+
 export default function nvimContextExtension(pi: ExtensionAPI) {
 	let pinned: Instance | undefined;
 
@@ -233,6 +304,10 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 	 * 把实例标成 blocked —— 光看 busy 的话，“等你选方案”和“在跑工具”长得一样。
 	 */
 	let waiting: { kind: string; title?: string; since: number } | undefined;
+	/** 当前模型与会话累计用量：写进 registry，侧栏副行据此显示 model / tokens / cost */
+	let model: string | undefined;
+	let provider: string | undefined;
+	let totals: UsageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
 
 	async function handleAsk(line: string, socket: net.Socket): Promise<void> {
 		let payload: AskPayload;
@@ -270,10 +345,11 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 		const tmp = `${ASK_REG}.tmp`;
 		try {
 			const entry = {
+				protocol: PROTOCOL,
 				pid: PID,
 				sock: ASK_SOCK,
 				cwd: process.cwd(),
-				ts: Math.floor(Date.now() / 1000),
+				ts: START_TS,
 				embedded: EMBEDDED,
 				busy,
 				// {kind, title, since} while a ctx.ui dialog blocks the agent, else omitted
@@ -281,6 +357,19 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 				// 跑在 rex 里时把所在 block 一起登记：nvim 侧据此把这个实例映射到终端
 				// 分屏里的具体位置（浮窗地图选目标用）。
 				rex: REX_BLOCK ? { block: REX_BLOCK, session: REX_SESSION } : undefined,
+				// 会话元信息：模型与累计用量（有数据才写，旧版本 nvim 会直接忽略）
+				model,
+				provider,
+				usage:
+					totals.input || totals.output || totals.cacheRead || totals.cacheWrite || totals.cost
+						? {
+								input: totals.input,
+								output: totals.output,
+								cache_read: totals.cacheRead,
+								cache_write: totals.cacheWrite,
+								cost: totals.cost,
+							}
+						: undefined,
 			};
 			await writeFile(tmp, JSON.stringify(entry));
 			await rename(tmp, ASK_REG);
@@ -347,8 +436,18 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 	const refresh = () => void writeRegistry().catch(() => {});
 	let heartbeat: ReturnType<typeof setInterval> | undefined;
 
-	pi.on("session_start", async () => {
+	pi.on("session_start", async (_event: any, ctx: any) => {
 		try {
+			// 恢复会话时从历史消息重建累计用量，模型以当前 ctx.model 为准
+			const info = modelInfo(ctx?.model);
+			model = info.model;
+			provider = info.provider;
+			const restored = usageFromEntries(ctx?.sessionManager?.getEntries?.());
+			totals = restored.totals;
+			if (!model && restored.model) {
+				model = restored.model;
+				provider = restored.provider;
+			}
 			await startInbox();
 			if (!heartbeat) {
 				heartbeat = setInterval(refresh, 30_000);
@@ -367,10 +466,22 @@ export default function nvimContextExtension(pi: ExtensionAPI) {
 		runStartedAt = Date.now();
 		refresh();
 	});
+	pi.on("model_select", (event: any) => {
+		const info = modelInfo(event?.model);
+		if (info.model) {
+			model = info.model;
+			provider = info.provider;
+			refresh();
+		}
+	});
 	// 收集中间消息：最后一轮的 assistant 文本就是这个任务的答案
 	pi.on("message_end", (event: any) => {
 		const text = assistantText(event?.message);
 		if (text !== undefined) runText = text;
+		if (event?.message?.role === "assistant" && event.message.usage) {
+			addUsage(totals, event.message.usage);
+			refresh();
+		}
 	});
 	// 一轮结束：把答案交回原来的 nvim 实例。失败只是没有记录，从不打断 agent。
 	pi.on("agent_end", async (event: any) => {

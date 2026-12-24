@@ -220,6 +220,7 @@ function M.capture(visual)
 	local scheme = name:match("^(%a[%w+.-]*)://")
 	local path = scheme == nil and name ~= "" and vim.fn.fnamemodify(name, ":p") or nil
 	local a = {
+		pid = vim.fn.getpid(),
 		cwd = vim.fn.getcwd(),
 		tab = vim.fn.tabpagenr(),
 		buf = buf,

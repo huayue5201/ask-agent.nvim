@@ -44,7 +44,7 @@ require("ask_agent").setup({
   state_interval = 2000,         -- state polling interval in ms (default 2000)
   state_notify = true,           -- notify on finished/blocked agents (default true)
   notify_style = true,           -- bold + level colour for notifications (default true)
-  notify_sound = false,          -- make a sound on every notification (default false)
+  notify_sound = false,          -- allow agent state notifications to sound (default false)
   notify_sound_cmd = { "afplay", "/System/Library/Sounds/Glass.aiff" },
                                  -- play this instead of the terminal bell
   notify_belloff = false,        -- true = `belloff=all` also mutes the plugin
@@ -68,6 +68,13 @@ require("ask_agent").setup({
   groups = true,                 -- "needs you" / "working" / "idle & done"
                                  -- sections with a count (40+ columns)
   rail = true,                   -- state rail down the left edge (56+ columns)
+  details = {                    -- muted second line under every agent
+    model = true,                -- backend model, e.g. anthropic/claude-sonnet-4-5
+    tokens = true,               -- input↑ output↓ for the session
+    cost = true,                 -- session cost in USD
+    changes = true,              -- files/lines changed this turn (40+ columns)
+  },
+  -- details_format = function(rec) ... end,  -- replace the second line text
   hl = {                         -- colours per state (rail, column, glyph)
     blocked = "DiagnosticWarn",
     working = "DiagnosticInfo",
@@ -126,7 +133,13 @@ require("ask_agent").setup({
     full = false,                -- full or outline mode
     ttl = 300,                   -- seconds a digest is reused
   },
-  default = "pi",                -- default backend id
+  default = "auto",              -- backend id; "auto" = first available target
+  integrations = {               -- companion deployment into existing agent dirs
+    enabled = true,              -- false disables the whole pass
+    auto_install = true,         -- false = only report missing files
+    pi = true,                   -- link pi extension if ~/.pi/agent exists
+    claude = true,               -- link Claude hook + merge settings.json hooks
+  },
   extra = {},                    -- backends registered at setup time
   icons = {                      -- every glyph: flat key = an agent icon,
     pi = "π",                    -- "ui" group = the interface (see *ask-agent-icons*)
@@ -190,8 +203,8 @@ Only the keys you pass change; everything else keeps its default. A top-level
                         to the anchor of a task another tool dispatched),
                         `J` jumps out to the agent's own window
                         (rex/tmux), `s` send, `S` flush its queued questions,
-                        `a` acknowledge, `d` delete a queued task or dismiss a
-                        dead agent, `C` cancel its running turn (only backends
+                        `a` acknowledge, `d` delete a queued task or dismiss
+                        an agent, `C` cancel its running turn (only backends
                         that can), `<Tab>` fold,
                         `?` key help, `r` poll now, `q` close.
 
@@ -222,6 +235,12 @@ Only the keys you pass change; everything else keeps its default. A top-level
                         |ask-agent-review|.
 
                                                   *:AskAgentHistory*
+:AskAgentNotify [query]
+                        List recent notifications, newest first (optionally
+                        filtered by text or level name). Choosing one opens its
+                        full, untruncated text in a scrollable float; `y` copies
+                        it. The newest 200 notifications are kept in memory.
+
 :AskAgentHistory [query]
                         Search the questions sent before (text, anchor path or
                         label); with no argument lists everything, newest
@@ -242,6 +261,10 @@ Only the keys you pass change; everything else keeps its default. A top-level
                         prompt after editing it in an input. `!` writes into
                         `<root>/.ask-agent/prompts.json` so the repository can
                         carry it; otherwise the global file is used.
+
+                                                  *:AskAgentHealth*
+:AskAgentHealth         Deploy/repair missing companion components (pi extension,
+                        Claude hook) and open `:checkhealth ask_agent`.
 
 ==============================================================================
 4. KEYMAPS                                                 *ask-agent-keymaps*
@@ -467,13 +490,22 @@ One `herdr agent list` per polling pass serves every target; sending goes throug
 `herdr agent prompt`, viewing through `herdr agent attach`, and `J` through
 `herdr agent focus`. A target is `{ herdr = { agent = "<name>" } }`, or a pane id.
 Limit what is listed with `M.filter(agent)` before registering the module.
-The matching hook script is `extensions/claude-ask-agent-state.sh`; install it as
-`~/.claude/ask-agent-state.sh` and add these hooks to `~/.claude/settings.json`:
+The matching hook script is `extensions/claude-ask-agent-state.sh`. setup() links it to
+`~/.claude/ask-agent-state.sh` and idempotently merges these hooks into
+`~/.claude/settings.json` whenever `~/.claude` exists (backup `.ask-agent.bak`,
+existing hooks kept, user-owned files never overwritten):
 
   UserPromptSubmit -> ask-agent-state.sh busy
   Stop             -> ask-agent-state.sh idle
   SessionStart     -> ask-agent-state.sh idle
   SessionEnd       -> ask-agent-state.sh idle
+
+Disable with `integrations = { claude = false }`; `:AskAgentHealth` retries missing
+installs and reports conflicts.
+
+For `pi`, setup() links `extensions/nvim-context.ts` into
+`~/.pi/agent/extensions/` when `~/.pi/agent` exists; restart `pi` after the first
+install. Disable with `integrations = { pi = false }`.
 
 For non-tmux transports (unix socket, HTTP, file drop, ACP) write a module
 returning the table above and register it with `setup({ extra = { mod } })` or
@@ -490,16 +522,15 @@ an optional name; see |ask-agent-aliases|.
 
 Without a name the directory basename is shown instead of `pid 123`, then the
 agent's title or non-pid label. Names live in a JSON file (default under
-`stdpath("cache")`). Each backend + real directory keeps slots: a name whose
-owner has exited is inherited by the next instance in that directory, while a
-name whose owner still runs stays with it — renaming one agent does not rename
-the others in the same directory. Only a slot bound to the same pid + start time
-is reused. Duplicate names are numbered (`name ·1`, `name ·2`) so the list stays
-readable; the numbering covers the whole panel, so two unnamed agents in one
-project (both falling back to the directory name) and an alias that collides with
-somebody else's default are told apart too. A new instance in a crowded
-directory starts unnamed. Set or clear them with |:AskAgentRename|, or press `n`
-in the dashboard.
+`stdpath("cache")`) keyed by backend + instance id (plus its start time when the
+backend provides one). A name belongs to that running instance only: when the
+process exits, its name, tasks and journal entry are removed immediately, and a
+restarted agent starts unnamed — names are never inherited. Duplicate names are
+numbered (`name ·1`, `name ·2`) so the list stays readable; the numbering covers
+the whole panel, so two unnamed agents in one project (both falling back to the
+directory name) and an alias that collides with somebody else's default are told
+apart too. Set or clear them with |:AskAgentRename|, or press `n` in the
+dashboard.
 
 ==============================================================================
 8. LAYOUT ADAPTERS                                   *ask-agent-layouts*
@@ -624,8 +655,10 @@ Each state's copy is a template with `{backend}`, `{name}`, `{msg}` (already
 prefixed with ": "), `{state}`, `{kind}` and `{was}` (what a vanished agent was
 doing; translate it with `was = { blocked = "在等你", working = "在干活" }` in the
 same table); `level` is a key of
-`vim.log.levels` as a string, and `sound = true` rings the terminal bell for that
-message (unless `notify_belloff = true` and `belloff` contains "all"). Set a state to `false` to silence it,
+`vim.log.levels` as a string, and `sound = true` marks that state as one that
+may ring the terminal bell (it only rings when `notify_sound = true`, unless
+`notify_belloff = true` and `belloff` contains "all"). Notifications triggered
+by your own actions (rename, pin, cancel, command errors) never ring. Set a state to `false` to silence it,
 or give just a string to replace only its text:
 
 >lua
@@ -642,8 +675,9 @@ require("ask_agent").setup({
 The same table can be changed at runtime with
 `require("ask_agent.state").configure({ messages = {...}, gap = n })`.
 `notify_gap` (default 30000) throttles `done`/`error`/`gone` per agent; a
-transition into `blocked` always notifies. `notify_sound = true` makes a sound
-on every notification instead of per state.
+transition into `blocked` always notifies. `notify_sound = true` is the master
+switch that allows agent state notifications to sound; each state's `sound` flag
+chooses which states ring. User-action notifications never ring.
 
 The plugin writes its own bell, so Neovim's default `belloff=all` does not
 silence it (`notify_belloff = true` asks for belloff to win). Terminals are
@@ -760,7 +794,26 @@ Sections (`groups`, 40+ columns) run most urgent first, each with a count; `f`
 still narrows the view to the first one. Below 40 columns the headings go away,
 below 56 the rail and the anchor column too, leaving name / state / age. Agent
 glyphs: `●` idle, spinner working, `⚠` blocked, `✓` done, `✗` error, `◌`
-unknown. Tasks are connected to their agent with `│ ├ └` lines (`tree_lines`,
+unknown. Cursor movement is logical: `j`/`k` and <Down>/<Up> skip the detail row, blank
+lines and group headings, the cursor snaps to the agent's first row, and both
+agent rows get one block highlight. A redraw keeps the cursor on the same
+agent/task instead of the same line number. The terminal cursor is hidden while
+the sidebar is focused (restored when another window gets focus).
+
+Each agent takes three rows (the root row is omitted without `target.cwd`): the
+agent row, a muted root-directory row showing a folder icon (`icons.ui.folder`)
+plus `target.cwd` (~ folded) to tell apart same-named agents in different
+projects, and a muted detail row showing the backend, model, session tokens/cost
+and live changes when the backend's `probe().meta` provides them, each prefixed
+by its `icons.ui.meta` glyph (backend, model, tokens, cost, changes); each
+field uses its own highlight group (AskAgentMetaBackend, AskAgentMetaModel,
+AskAgentMetaTokens, AskAgentMetaCost, AskAgentMetaChanges). Metadata
+fields that do not fit are dropped (changes, then tokens, then the backend name
+while keeping its icon); backends without meta fall back to backend (and a
+blocked message). All rows belong to the same agent for <CR>, `J` and folding,
+and stay visible while its tasks are folded.
+
+Tasks are connected to their agent with `│ ├ └` lines (`tree_lines`,
 default true); the rail keeps that block continuous. Group headings use
 `AskAgentGroup`.
 
@@ -798,7 +851,7 @@ project's own file. `J` goes the
 other way — out to the terminal window the agent really runs in, through a jump
 adapter (see |ask-agent-jump|). `s` sends, `S` flushes every queued question
 routed to that agent, `a` acknowledges, `d` deletes a
-queued task or dismisses a dead agent, `C` cancels its running turn, `v` reviews (the turn behind that task, or
+queued task or dismisses an agent, `C` cancels its running turn, `v` reviews (the turn behind that task, or
 the whole worktree for an agent), `o` shows the question and the answer the agent
 handed back (|ask-agent-results|), `y` copies the task text, `f` toggles "only
 agents that need you", `<Tab>` (or `za`) folds its tasks, `R` renames, `?` opens
@@ -817,7 +870,7 @@ Every key is configurable, and `false` unbinds it:
   <
 The help float shows the keys you actually bound, in the same order, so it never
 lies about the buffer. Defaults follow vim conventions: `n`/`N` stay free for
-next match, `r` refreshes, `y` yanks, `d` deletes/dismisses, `v` views a diff,
+next match, `r` refreshes, `y` yanks, `d` deletes a queued task / dismisses an agent, `v` views a diff,
 `R` renames, `J` jumps out to the agent's own window.
 
 The winbar counts what wants you (`⚠2 ✓1 ◐3`) and lists the sort order in the

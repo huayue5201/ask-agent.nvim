@@ -5,16 +5,20 @@
 -- paints the message itself: bold text in the level's diagnostic colour. When a
 -- notification UI (nvim-notify, noice, snacks, fidget) has taken over
 -- `vim.notify`, the message is handed to it instead so it keeps its own
--- rendering. `sound = true` rings the terminal bell on top of every message.
+-- rendering. Only an explicit `sound = true` rings the terminal bell; ordinary
+-- user-action notifications (rename, pin, send errors) stay quiet.
 --
 --   require("ask_agent.notify").notify("done", vim.log.levels.INFO)
 --   notify.setup({ style = true, sound = false })
 
 local M = {}
 
+---How many notifications are kept for `:AskAgentNotify` (default 200).
+M.history_limit = 200
 ---Paint notifications bold+coloured (default true). False = plain vim.notify.
 M.style = true
----Ring the terminal bell with every notification (default false).
+---Allow agent state notifications to ring (default false). User-action
+---notifications never ring, whatever this is set to.
 M.sound = false
 ---Play a shared sound once, not once per Neovim (default true). Several
 ---instances (and several projects) watch the same agents, so the owner claim in
@@ -43,6 +47,130 @@ local HL = {
 	[vim.log.levels.WARN] = "AskAgentNotifyWarn",
 	[vim.log.levels.ERROR] = "AskAgentNotifyError",
 }
+
+local LEVEL_NAME = {
+	[vim.log.levels.TRACE] = "TRACE",
+	[vim.log.levels.DEBUG] = "DEBUG",
+	[vim.log.levels.INFO] = "INFO",
+	[vim.log.levels.WARN] = "WARN",
+	[vim.log.levels.ERROR] = "ERROR",
+}
+
+local entries = {}
+local next_id = 0
+
+---Record the full text before any display truncation; the on-screen line and
+---popup may be shortened, but `:AskAgentNotify` must be able to show every word.
+---@param msg string
+---@param level integer
+local function remember(msg, level)
+	next_id = next_id + 1
+	entries[#entries + 1] = {
+		id = next_id,
+		ts = os.time(),
+		level = level,
+		msg = msg,
+	}
+	while #entries > M.history_limit do
+		table.remove(entries, 1)
+	end
+end
+
+---Name of a `vim.log.levels` value, for the notification viewer.
+---@param level integer|nil
+---@return string
+function M.level_name(level)
+	return LEVEL_NAME[level or vim.log.levels.INFO] or "INFO"
+end
+
+---Recent notifications, newest first. `query` filters by full text or level
+---name (case-insensitive).
+---@param opts { query?: string, limit?: integer }|nil
+---@return table[]
+function M.list(opts)
+	opts = opts or {}
+	local query = type(opts.query) == "string" and vim.trim(opts.query) ~= "" and vim.trim(opts.query):lower() or nil
+	local out = {}
+	for i = #entries, 1, -1 do
+		local e = entries[i]
+		local level_name = M.level_name(e.level):lower()
+		if not query or e.msg:lower():find(query, 1, true) or level_name:find(query, 1, true) then
+			out[#out + 1] = e
+			if opts.limit and #out >= opts.limit then
+				break
+			end
+		end
+	end
+	return out
+end
+
+---Open the full text of one notification in a scrollable float.
+---@param entry table|integer  an entry from M.list(), or its id
+---@return boolean ok, string|nil err
+function M.show(entry)
+	if type(entry) == "number" then
+		for _, e in ipairs(entries) do
+			if e.id == entry then
+				entry = e
+				break
+			end
+		end
+	end
+	if type(entry) ~= "table" or type(entry.msg) ~= "string" then
+		return false, "no such notification"
+	end
+	local lines = {
+		("level   %s"):format(M.level_name(entry.level)),
+		("time    %s"):format(os.date("%Y-%m-%d %H:%M:%S", entry.ts or 0)),
+		"",
+	}
+	for _, line in ipairs(vim.split(entry.msg, "\n", { plain = true })) do
+		lines[#lines + 1] = line
+	end
+	local buf = vim.api.nvim_create_buf(false, true)
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+	vim.bo[buf].buftype = "nofile"
+	vim.bo[buf].bufhidden = "wipe"
+	vim.bo[buf].swapfile = false
+	vim.bo[buf].buflisted = false
+	vim.bo[buf].modifiable = false
+	vim.bo[buf].filetype = "markdown"
+	local width = 40
+	for _, line in ipairs(lines) do
+		width = math.max(width, vim.fn.strdisplaywidth(line) + 2)
+	end
+	width = math.min(math.max(40, math.min(math.floor(vim.o.columns * 0.7), 110)), width)
+	local height = math.max(3, math.min(#lines, math.floor(vim.o.lines * 0.7)))
+	local win = vim.api.nvim_open_win(buf, true, {
+		relative = "editor",
+		row = math.max(0, math.floor((vim.o.lines - height) / 2)),
+		col = math.max(0, math.floor((vim.o.columns - width) / 2)),
+		width = width,
+		height = height,
+		style = "minimal",
+		border = "rounded",
+		title = " ask-agent notification ",
+		title_pos = "center",
+		footer = " q / <Esc> close · y copy ",
+		footer_pos = "center",
+		noautocmd = true,
+	})
+	vim.wo[win].wrap = true
+	vim.wo[win].linebreak = true
+	vim.wo[win].winhighlight = "Normal:NormalFloat,FloatBorder:FloatBorder"
+	local function close()
+		if vim.api.nvim_win_is_valid(win) then
+			pcall(vim.api.nvim_win_close, win, true)
+		end
+	end
+	vim.keymap.set("n", "q", close, { buffer = buf, silent = true, nowait = true, desc = "Close notification" })
+	vim.keymap.set("n", "<Esc>", close, { buffer = buf, silent = true, nowait = true })
+	vim.keymap.set("n", "y", function()
+		vim.fn.setreg('"', entry.msg)
+		vim.api.nvim_echo({ { "[ask_agent] Notification copied", "DiagnosticInfo" } }, false, {})
+	end, { buffer = buf, silent = true, nowait = true, desc = "Copy notification text" })
+	return true
+end
 
 local SOURCE = {
 	[vim.log.levels.TRACE] = "DiagnosticHint",
@@ -260,17 +388,20 @@ local function toast(msg)
 end
 
 ---Drop-in replacement for `vim.notify(msg, level, opts)` with the house style.
----`opts.sound` overrides the module-wide bell for this one message (`true` rings
----even when `M.sound` is off, `false` stays quiet even when it is on).
+---Only an explicit `opts.sound = true` rings the bell: a notification the user
+---caused themselves (renamed an agent, pinned a target, a command error) is
+---visible right away and must not make noise. State announcements pass their
+---per-state sound flag explicitly (gated by `notify_sound` in state.lua).
 ---@param msg string
 ---@param level integer|nil
 ---@param opts table|nil forwarded to vim.notify when a UI plugin owns it
 function M.notify(msg, level, opts)
 	level = level or vim.log.levels.INFO
-	local sound = opts and opts.sound
-	if sound == nil then
-		sound = M.sound
+	msg = tostring(msg)
+	if not (opts and opts._no_history) then
+		remember(msg, level)
 	end
+	local sound = opts and opts.sound == true
 	if sound then
 		-- `opts.dedupe` names the shared thing (an agent key): one nvim rings it
 		local key = (opts and opts.dedupe) or msg

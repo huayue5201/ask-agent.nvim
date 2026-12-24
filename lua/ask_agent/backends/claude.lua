@@ -38,7 +38,15 @@ function M.new(opts)
 			and generic.tmux_panes(function(pane)
 				return pane.command ~= nil and pane.command:find(opts.command_pattern) ~= nil
 			end)
-		or generic.tmux_panes_by_cmd(opts.command or "claude")
+		or generic.tmux_panes(function(pane)
+			-- Wrapper-launched Claude can show node/bun as the command; the title still says claude.
+			local cmd = (pane.command or ""):lower()
+			local title = (pane.title or ""):lower()
+			local want = (opts.command or "claude"):lower()
+			return cmd:find(want, 1, true) ~= nil or title:find(want, 1, true) ~= nil
+		end)
+	-- Keep probe informative: tmux_panes_by_cmd also exposes .pattern, but the predicate
+	-- above intentionally does not, so probe accepts any live pane.
 	return generic.tmux({
 		id = opts.id or "claude",
 		label = opts.label or "Claude Code",

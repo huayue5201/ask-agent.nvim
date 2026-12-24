@@ -26,6 +26,7 @@ local backends = require("ask_agent.backends")
 local state = require("ask_agent.state")
 -- names come from here: never touch the user's aliases file from a test
 require("ask_agent.aliases").setup({ file = "/tmp/ask-agent-aliases-state.json" })
+vim.fn.delete("/tmp/ask-agent-aliases-state.json")
 
 state.notify = false
 -- never touch the user's journal from tests
@@ -142,6 +143,21 @@ vim.wait(20)
 local back = state.get("fake:a")
 assert(back and back.tasks and back.tasks[1].text == "do it again", "journal restores the task")
 
+-- a task that was still `running` when nvim went away cannot keep spinning once
+-- the agent is seen idle again: its answer was missed, not still in flight
+probe_a = { running = true, state = "working" }
+state.refresh()
+state.dispatch("fake", "a", "lost during restart", {})
+state.flush()
+state.dismiss("fake:a")
+state.reload_journal()
+probe_a = { running = true, state = "idle" }
+state.refresh()
+vim.wait(20)
+local recovered = assert(state.get("fake:a"))
+assert(recovered.tasks[1].status == "done", "restored running task is closed on idle: " .. tostring(recovered.tasks[1].status))
+assert(type(recovered.tasks[1].finish) == "number", "restored task gets a finish time")
+
 -- a finished task older than task_ttl is pruned on save; the newest one is kept
 state.persist = true
 local rec = state.get("fake:a")
@@ -165,6 +181,9 @@ assert(not texts.ancient, "a stale finished task is pruned")
 -- the id the agent got and the turn behind the send survive a restart: `o` and `v`
 -- must keep working on tasks recorded before nvim was restarted
 state.dispatch("fake", "a", "with ids", { task_id = "t-1", turn_id = "turn-9" })
+-- a fresh dispatch must stay running while the backend has not flipped to busy yet
+state.refresh()
+assert(state.task_by_id("t-1").status == "running", "fresh dispatch survives an idle probe")
 state.flush()
 state.dismiss("fake:a")
 state.reload_journal()
@@ -258,14 +277,16 @@ state.refresh()
 assert(#notes == 0 and not state.get("fake:a").gone, "one missed poll is not an exit")
 state.refresh()
 assert(#notes == 1 and notes[1].msg:find("exited while working", 1, true), "an exit while working notifies")
-assert(state.get("fake:b").gone, "unseen instance is gone")
-assert(state.get("fake:b").state == "gone", "a record that vanished while working says so")
+assert(state.get("fake:b") == nil, "an exited instance is removed immediately")
+assert(state.get("fake:a") == nil, "its state does not linger")
+assert(require("ask_agent.aliases").get({ id = "b", backend = "fake" }, "fake") == nil, "exited instance has no name")
 
 -- Two agents whose name falls back to the same directory must still be told
 -- apart in the panel: identical rows would look like one agent shown twice.
 local dup = {
 	{ id = "c", cwd = "/tmp", label = "pid 9001" },
 	{ id = "d", cwd = "/tmp", label = "pid 9002" },
+	{ id = "e", cwd = "/tmp/unique-dir", label = "pid 9003" },
 }
 backends.register({
 	id = "fake2",
@@ -288,8 +309,58 @@ local n1 = state.name(state.get("fake2:c"))
 local n2 = state.name(state.get("fake2:d"))
 assert(n1 ~= n2, "two agents in one directory get different names: " .. n1 .. " / " .. n2)
 assert(n1:match(" ·%d+$") and n2:match(" ·%d+$"), "the shared name is numbered: " .. n1 .. " / " .. n2)
-assert(state.name(state.get("fake:a")) == "A", "a unique name is left alone")
+assert(state.name(state.get("fake2:e")) == "unique-dir", "a unique name is left alone")
 assert(not state.statusline():find("⚠"), "gone blocked is not counted")
+
+-- an exited agent loses its name, journal entry and anything a restarted
+-- instance with the same key might otherwise inherit
+local aliases = require("ask_agent.aliases")
+local function add_target(id, ts)
+	return { id = id, ts = ts, cwd = "/tmp", label = "pid " .. id }
+end
+local exit_targets = { add_target("x", 10) }
+local exit_probe = { running = true, state = "working" }
+backends.register({
+	id = "fakeexit",
+	label = "FakeExit",
+	targets = function()
+		return exit_targets
+	end,
+	probe = function()
+		return exit_probe
+	end,
+	available = function()
+		return true
+	end,
+	send = function()
+		return true
+	end,
+})
+state.persist = true
+state.journal_path = "/tmp/ask-agent-state-exit/journal.json"
+vim.fn.delete("/tmp/ask-agent-state-exit", "rf")
+state.refresh()
+state.rename(state.get("fakeexit:x"), "keeper")
+state.dispatch("fakeexit", "x", "task for old instance")
+state.flush()
+local before_exit = vim.json.decode(table.concat(vim.fn.readfile(state.journal_path), "\n"))
+assert(before_exit.agents["fakeexit:x"], "old instance is journaled while alive")
+assert(aliases.get({ id = "x", backend = "fakeexit", ts = 10 }, "fakeexit") == "keeper", "rename stored for live instance")
+exit_targets = {}
+state.refresh()
+state.refresh()
+assert(state.get("fakeexit:x") == nil, "exited process is forgotten")
+assert(aliases.get({ id = "x", backend = "fakeexit", ts = 10 }, "fakeexit") == nil, "exit clears the name")
+state.flush()
+local after_exit = vim.json.decode(table.concat(vim.fn.readfile(state.journal_path), "\n"))
+assert(after_exit.agents["fakeexit:x"] == nil, "exit removes its journal entry")
+exit_targets = { add_target("x", 20) }
+state.refresh()
+local fresh = state.get("fakeexit:x")
+assert(fresh and fresh.tasks == nil, "a restarted instance with the same key starts clean")
+assert(aliases.get({ id = "x", backend = "fakeexit", ts = 20 }, "fakeexit") == nil, "restart does not inherit a name")
+state.dismiss("fakeexit:x")
+state.persist = false
 
 -- auto_view is tried once on entering blocked and suppresses the plain notification
 local opened = {}

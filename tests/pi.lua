@@ -118,4 +118,19 @@ assert(w.busy == true and w.state == nil, vim.inspect(w))
 t = reg({ busy = false, waiting = "yes" })
 assert(pi.probe(t).state == nil, "bad waiting must be ignored")
 
+-- registry model/usage becomes the meta the sidebar renders
+t = reg({
+	busy = false,
+	model = "anthropic/claude-sonnet-4-5",
+	provider = "anthropic",
+	usage = { input = 12000, output = 800, cache_read = 300, cache_write = 0, cost = 0.42 },
+})
+w = pi.probe(t)
+assert(w.meta and w.meta.model == "anthropic/claude-sonnet-4-5", vim.inspect(w.meta))
+assert(w.meta.tokens.input == 12000 and w.meta.tokens.output == 800, vim.inspect(w.meta))
+assert(w.meta.tokens.cache_read == 300 and w.meta.cost == 0.42, vim.inspect(w.meta))
+-- old registries without those fields stay nil (the sidebar shows its fallback)
+t = reg({ busy = false })
+assert(pi.probe(t).meta == nil, "no meta without fields")
+
 print("PI OK")

@@ -113,7 +113,7 @@ end
 
 -- Display names for the whole list, rebuilt whenever the set of instances or one
 -- of their aliases changes: names must be unique across the panel, not just
--- inside one directory slot (see M.name).
+-- in the same project (see M.name).
 local name_cache
 
 ---@param rec table
@@ -132,7 +132,7 @@ function M.name(rec)
 		-- Two agents fall back to the same directory name (`pi` twice in one
 		-- project), or an alias happens to equal somebody else's default; the
 		-- list has to tell them apart, so a shared name gets the same `·2`
-		-- suffix the alias slots use. Numbering follows the list order, which is
+		-- suffix names use. Numbering follows the list order, which is
 		-- stable while the same agents stay alive.
 		for _, key in ipairs(order) do
 			local base = cache[key]
@@ -146,7 +146,7 @@ function M.name(rec)
 	return name_cache[rec.key] or raw_name(rec)
 end
 
----Rename an instance; it also claims a directory slot so the name survives a restart.
+---Rename this running instance; the name disappears with the instance.
 ---@param rec table
 ---Forget the panel-wide name cache. Aliases are written outside this module too
 ---(`ask.alias`, `:AskAgentRename`), and a stale name lingers until the next poll
@@ -195,8 +195,9 @@ end
 --
 -- `{backend}`, `{name}`, `{msg}`, `{state}`, `{kind}` and `{was}` are filled in;
 -- `{msg}` already carries its ": " separator, so `"…finished{msg}"` reads right.
--- `sound = true` rings the terminal bell (unless `belloff` contains "all"), and
--- `level` is a key of `vim.log.levels` as a name. A state set to `false` is silent.
+-- `sound = true` marks the state as one that may ring (gated by notify_sound;
+-- user-action notifications never ring), and `level` is a key of
+-- `vim.log.levels` as a name. A state set to `false` is silent.
 M.messages = {
 	done = { text = "[{backend}] {name} finished{msg}", level = "INFO", sound = true },
 	blocked = { text = "[{backend}] {name} is waiting for you{msg}", level = "WARN", sound = true },
@@ -263,8 +264,10 @@ end
 local function announce(rec, key, ctx)
 	local text, level, sound = message(rec, key, ctx)
 	if text then
+		-- agent state is the only thing that may ring; notify_sound is the master switch
+		local allow = notify.sound ~= false
 		-- one agent is one sound across every nvim watching it (see notify.claim)
-		notify.notify(text, level, { sound = sound, dedupe = rec.key })
+		notify.notify(text, level, { sound = sound and allow, dedupe = rec.key })
 	end
 end
 
@@ -385,11 +388,21 @@ local schedule_save -- journal writer, defined below (apply() is above it)
 
 ---Apply a new observation to a record, emitting only what actually changed.
 ---@param rec table
----@param st { state: string, kind?: string, progress?: integer, msg?: string, explicit?: boolean, gone?: boolean }
+---@param st { state: string, kind?: string, progress?: integer, msg?: string, explicit?: boolean, gone?: boolean, meta?: table }
 ---@param src string|nil where this observation came from: "rex" | "probe" | "heuristic"
 local function apply(rec, st, src)
 	local prev = rec.state
 	local state, kind = st.state, st.kind
+	local pending_ts = rec.dispatch and rec.dispatch.ts or nil
+	if not pending_ts then
+		-- A task restored from the journal has no rec.dispatch; its send time still
+		-- tells us the turn happened after our question.
+		for _, task in ipairs(rec.tasks or {}) do
+			if task.status == "running" and type(task.ts) == "number" then
+				pending_ts = math.max(pending_ts or 0, task.ts)
+			end
+		end
+	end
 	-- Completion inference for sources that cannot say "done" (tmux hooks, pi busy flags):
 	-- a turn that ends after one of our sends means our message was answered.
 	-- `explicit` sources (deck) report done/error/cancelled themselves, so an idle
@@ -398,8 +411,8 @@ local function apply(rec, st, src)
 		state == "idle"
 		and prev == "working"
 		and not st.explicit
-		and rec.dispatch
-		and (rec.dispatch.ts or 0) > (rec.idle_at or 0)
+		and pending_ts
+		and pending_ts > (rec.idle_at or 0)
 	then
 		state, kind, src = "done", nil, "heuristic"
 		rec.unread = true
@@ -408,32 +421,54 @@ local function apply(rec, st, src)
 	if state == "idle" and prev == "done" and rec.unread then
 		state = "done"
 	end
+	local task_changed = false
+	local function close_running(end_state)
+		for _, task in ipairs(rec.tasks or {}) do
+			if task.status == "running" then
+				task.status = end_state
+				task.finish = now_ms()
+				task_changed = true
+			end
+		end
+	end
+	if state == "done" or state == "error" or rec.gone then
+		-- gone counts as failed: nobody is going to answer those questions
+		close_running((state == "done" and "done") or "error")
+	elseif state == "idle" then
+		-- An idle agent cannot have a live task. Keep a freshly dispatched one while
+		-- the backend is still waking up, but close tasks restored from the journal
+		-- whose answer was missed (or that outlived the nvim that sent them).
+		local live_ts = rec.dispatch and rec.dispatch.ts or nil
+		for _, task in ipairs(rec.tasks or {}) do
+			if task.status == "running" and task.ts ~= live_ts then
+				task.status = "done"
+				task.finish = now_ms()
+				task_changed = true
+			end
+		end
+	end
 	rec.source = src or rec.source or "probe"
+	local meta_changed = st.meta ~= nil and not vim.deep_equal(st.meta, rec.meta)
 	local changed = state ~= prev
 		or kind ~= rec.kind
 		or st.msg ~= rec.msg
 		or st.progress ~= rec.progress
 		or (st.gone or false) ~= (rec.gone or false)
+		or meta_changed
+		or task_changed
 	if not changed then
 		return
 	end
 	rec.state, rec.kind, rec.progress, rec.msg = state, kind, st.progress, st.msg
+	if st.meta ~= nil then
+		rec.meta = st.meta
+	end
 	rec.gone = st.gone or nil
 	-- `since` tracks state changes, so a record that idled for an hour has no usable
 	-- "vanished recently" timestamp of its own
 	rec.gone_at = rec.gone and now_ms() or nil
 	if rec.gone then
 		notify_gone(rec, prev)
-	end
-	if state == "done" or state == "error" or rec.gone then
-		-- gone counts as failed: nobody is going to answer those questions
-		local end_state = (state == "done" and "done") or "error"
-		for _, task in ipairs(rec.tasks or {}) do
-			if task.status == "running" then
-				task.status = end_state
-				task.finish = now_ms()
-			end
-		end
 	end
 	if changed and state ~= prev then
 		rec.since = now_ms()
@@ -504,6 +539,21 @@ local function stale_task(task, cutoff)
 	return finished and type(at) == "number" and at < cutoff
 end
 
+---A pid that provably no longer exists (non-pid entries return false).
+---@param pid any
+---@return boolean
+local function pid_dead(pid)
+	local n = tonumber(pid)
+	if not n or n <= 0 then
+		return false
+	end
+	local ok, res, err = pcall(vim.uv.kill, n, 0)
+	if not ok or res ~= nil then
+		return false
+	end
+	return type(err) == "string" and err:find("ESRCH", 1, true) ~= nil
+end
+
 ---What the file on disk already knows, filtered like `load_journal` does.
 ---Saves merge into this instead of replacing it: one nvim quitting with nothing to say
 ---(a second instance that never saw an agent, a restart in progress) used to write an
@@ -517,7 +567,12 @@ local function journal_base()
 	local cutoff, task_cutoff = M.now() - JOURNAL_TTL, M.now() - M.task_ttl
 	local base = {}
 	for key, entry in pairs(data.agents) do
-		if type(entry) == "table" and type(key) == "string" and not dismissed[key] then
+		if
+			type(entry) == "table"
+			and type(key) == "string"
+			and not dismissed[key]
+			and not pid_dead(entry.pid)
+		then
 			local tasks = {}
 			for i, task in ipairs(entry.tasks or {}) do
 				if type(task.ts) == "number" and task.ts > cutoff and (i == 1 or not stale_task(task, task_cutoff)) then
@@ -553,7 +608,15 @@ local function save_journal()
 					tasks[#tasks + 1] = slim_task(rec.tasks[i])
 				end
 			end
-			out.agents[key] = { backend = rec.backend, id = rec.id, unread = rec.unread, tasks = tasks }
+			local target = rec.target or {}
+			out.agents[key] = {
+				backend = rec.backend,
+				id = rec.id,
+				ts = target.ts and tostring(target.ts) or nil,
+				pid = target.pid or (tonumber(rec.id) and tonumber(rec.id) or nil),
+				unread = rec.unread,
+				tasks = tasks,
+			}
 		end
 	end
 	require("ask_agent.journal").write(journal_file(), out)
@@ -585,14 +648,18 @@ local function load_journal()
 	-- key (a reused pid) must not inherit someone else's history
 	local cutoff = M.now() - JOURNAL_TTL
 	local task_cutoff = M.now() - M.task_ttl
-	for _, entry in pairs(data.agents) do
-		local tasks = {}
-		for i, task in ipairs(entry.tasks or {}) do
-			if type(task.ts) == "number" and task.ts > cutoff and (i == 1 or not stale_task(task, task_cutoff)) then
-				tasks[#tasks + 1] = task
+	for key, entry in pairs(data.agents) do
+		if type(entry) ~= "table" or pid_dead(entry.pid) then
+			data.agents[key] = nil
+		else
+			local tasks = {}
+			for i, task in ipairs(entry.tasks or {}) do
+				if type(task.ts) == "number" and task.ts > cutoff and (i == 1 or not stale_task(task, task_cutoff)) then
+					tasks[#tasks + 1] = task
+				end
 			end
+			entry.tasks = tasks
 		end
-		entry.tasks = tasks
 	end
 	return data.agents
 end
@@ -618,12 +685,17 @@ local function ensure(mod, t)
 		if not restored_loaded then
 			restored, restored_loaded = load_journal(), true
 		end
+		-- a key reused by a new process (same pane id, reused pid) is a new agent
+		local now_ts = t.ts ~= nil and tostring(t.ts) ~= "" and tostring(t.ts) ~= "0" and tostring(t.ts) or nil
 		local old = restored[key]
 		if old then
-			rec.tasks = old.tasks
-			rec.unread = old.unread
+			if old.ts == now_ts then
+				rec.tasks = old.tasks
+				rec.unread = old.unread
+			end
 			restored[key] = nil
 		end
+		dismissed[key] = nil
 		agents[key] = rec
 		table.insert(order, key)
 		name_cache = nil
@@ -694,6 +766,16 @@ function M.refresh()
 	end
 end
 
+---The process is gone: forget everything owned by this instance, including
+---its alias and journal entry. A restart is a new agent.
+---@param rec table
+local function purge_gone(rec)
+	if rec.target then
+		aliases.clear(rec.target, rec.backend)
+	end
+	M.dismiss(rec.key)
+end
+
 ---One polling pass (see M.refresh, which owns the re-entrancy flag).
 function poll()
 	-- a poll can learn about a rename or a new/vanished instance from another nvim
@@ -715,9 +797,11 @@ function poll()
 					msg = st.msg or st.detail,
 					explicit = st.explicit,
 					gone = not st.running,
+					meta = st.meta,
 				}, "probe")
-				-- rex reports the real state for agents that speak OSC 7501; apply it when it arrives
-				if t.rex and not rec.rex_pending then
+				if rec.gone then
+					purge_gone(rec)
+				elseif t.rex and not rec.rex_pending then
 					rec.rex_pending = true
 					-- the registry entry may only know the block; resolve its session so the
 					-- event watch (OSC 7501) and the query below both have one
@@ -746,13 +830,15 @@ function poll()
 		if rec and not seen[key] then
 			rec.misses = (rec.misses or 0) + 1
 			if not rec.gone and rec.misses >= GONE_MISSES then
-				-- say `gone` instead of keeping the state it died in: a record that
-				-- vanished while `working` or `done` used to be pruned only when it
-				-- happened to be idle/unknown, so it lingered in the panel forever
+				-- say `gone` instead of keeping the state it died in, then remove the
+				-- whole instance immediately: an exited process owns no state
 				apply(rec, { state = "gone", kind = rec.kind, msg = rec.msg, gone = true })
+				if agents[key] == rec then
+					purge_gone(rec)
+				end
 			end
 		elseif rec and rec.gone and now - (rec.gone_at or 0) > PRUNE_MS then
-			M.dismiss(key)
+			purge_gone(rec)
 		end
 	end
 	watch_sessions(sessions)
@@ -808,8 +894,9 @@ end
 ---@return table[]
 function M.all(opts)
 	opts = opts or {}
-	local list = {}
-	for _, key in ipairs(order) do
+	local list, pos = {}, {}
+	for i, key in ipairs(order) do
+		pos[key] = i
 		local rec = agents[key]
 		local keep = true
 		if opts.state and rec.state ~= opts.state then
@@ -831,7 +918,11 @@ function M.all(opts)
 		if pa ~= pb then
 			return pa < pb
 		end
-		return (a.since or 0) < (b.since or 0)
+		local sa, sb = a.since or 0, b.since or 0
+		if sa ~= sb then
+			return sa < sb
+		end
+		return (pos[a.key] or 0) < (pos[b.key] or 0)
 	end)
 	return list
 end
@@ -1090,6 +1181,42 @@ function M.attach_result(task_id, ts)
 	task.answer_ts = ts or now_ms()
 	schedule_save()
 	return task
+end
+
+---Refresh the anchor of every task carrying this correlation. The source plugin
+---(todo2, ...) owns the location and may move it while the task is running; ask-agent
+---only kept the dispatch-time snapshot. Returns how many tasks changed.
+---@param correlation table|nil
+---@param anchor table|nil
+---@return integer changed
+function M.update_anchor(correlation, anchor)
+	if type(correlation) ~= "table" or type(anchor) ~= "table" then
+		return 0
+	end
+	local changed = 0
+	for _, rec in pairs(agents) do
+		local rec_changed = false
+		for _, task in ipairs(rec.tasks or {}) do
+			local c = task.correlation
+			if
+				type(c) == "table"
+				and c.plugin == correlation.plugin
+				and tostring(c.key) == tostring(correlation.key)
+				and not vim.deep_equal(task.anchor, anchor)
+			then
+				task.anchor = vim.deepcopy(anchor)
+				rec_changed = true
+				changed = changed + 1
+			end
+		end
+		if rec_changed then
+			emit("update", rec)
+		end
+	end
+	if changed > 0 then
+		schedule_save()
+	end
+	return changed
 end
 
 ---Newest task handed to an instance: { text, ts, status, correlation, anchor }.

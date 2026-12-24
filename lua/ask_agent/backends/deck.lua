@@ -50,6 +50,91 @@ local function inflight_key(target)
 end
 M._key = inflight_key -- tests use the same key without duplicating the rule
 
+---Cumulative usage per inflight key, so the sidebar can show session tokens/cost.
+---@type table<string, { input: number, output: number, cache_read: number, cache_write: number, cost: number, model?: string, provider?: string }>
+local usage_totals = {}
+
+---@param target table|nil
+---@return number|nil
+local function number_of(...)
+	for i = 1, select("#", ...) do
+		local value = select(i, ...)
+		if value ~= nil then
+			local n = tonumber(value)
+			if n then
+				return n
+			end
+		end
+	end
+end
+
+---@param key string
+---@param usage any
+local function record_usage(key, usage)
+	if type(usage) ~= "table" then
+		return
+	end
+	local cost = usage.cost
+	if type(cost) == "table" then
+		cost = number_of(cost.total, cost.input, cost.output)
+	end
+	cost = number_of(cost, usage.total_cost, usage.cost_total)
+	local entry = usage_totals[key]
+	if not entry then
+		entry = { input = 0, output = 0, cache_read = 0, cache_write = 0, cost = 0 }
+		usage_totals[key] = entry
+	end
+	entry.input = entry.input + (number_of(usage.input, usage.input_tokens, usage.prompt_tokens) or 0)
+	entry.output = entry.output + (number_of(usage.output, usage.output_tokens, usage.completion_tokens) or 0)
+	entry.cache_read = entry.cache_read + (number_of(usage.cache_read, usage.cacheRead) or 0)
+	entry.cache_write = entry.cache_write + (number_of(usage.cache_write, usage.cacheWrite) or 0)
+	entry.cost = entry.cost + (cost or 0)
+	local model = usage.model
+	local provider = usage.provider
+	if type(model) == "table" then
+		provider = provider or model.provider
+		model = model.id and ((type(model.provider) == "string" and model.provider ~= "" and (model.provider .. "/") or "") .. model.id)
+			or model.name
+	end
+	if type(model) == "string" and model ~= "" then
+		entry.model = model
+	end
+	if type(provider) == "string" and provider ~= "" then
+		entry.provider = provider
+	end
+end
+
+---@param key string
+---@return table|nil
+local function meta_for(key)
+	local t = usage_totals[key]
+	if not t then
+		return nil
+	end
+	local meta = {}
+	if t.model then
+		meta.model = t.model
+	end
+	if t.provider then
+		meta.provider = t.provider
+	end
+	if t.input ~= 0 or t.output ~= 0 or t.cache_read ~= 0 or t.cache_write ~= 0 then
+		meta.tokens = {
+			input = t.input,
+			output = t.output,
+			cache_read = t.cache_read,
+			cache_write = t.cache_write,
+		}
+	end
+	if t.cost ~= 0 then
+		meta.cost = t.cost
+	end
+	if meta.model == nil and meta.provider == nil and meta.tokens == nil and meta.cost == nil then
+		return nil
+	end
+	return meta
+end
+
 ---How `vim.system` is reached; tests replace this to simulate curl.
 ---@type fun(args: string[], opts: table, cb: fun(res: table)): any
 M._spawn = nil
@@ -578,6 +663,7 @@ function M.send(target, text, opts)
 			rec.session = folded.session or rec.session
 			rec.answer = folded.text
 			rec.usage = folded.usage
+			record_usage(key, folded.usage)
 			if type(rec.session) == "string" and rec.session ~= "" then
 				local chosen = selections()[cwd]
 				if type(chosen) == "table" then
@@ -729,22 +815,23 @@ end
 function M.probe(target)
 	local key = inflight_key(target)
 	local rec = inflight[key]
+	local meta = meta_for(key)
 	if rec then
 		if rec.state == "working" then
-			return { running = true, state = "working", explicit = true }
+			return { running = true, state = "working", explicit = true, meta = meta }
 		end
 		if rec.state == "idle" and rec.msg then
 			-- report the reason once, then let the remote snapshot take over again
 			local msg = rec.msg
 			rec.msg = nil
-			return { running = true, state = "idle", msg = msg, explicit = true }
+			return { running = true, state = "idle", msg = msg, explicit = true, meta = meta }
 		end
 		if rec.state == "error" then
 			-- report once, then fall back to idle so a single failure does not stick
 			local msg = rec.msg
 			rec.state = "idle"
 			rec.msg = nil
-			return { running = true, state = "error", msg = msg, explicit = true }
+			return { running = true, state = "error", msg = msg, explicit = true, meta = meta }
 		end
 	end
 	local hs = M.handshake()
@@ -764,13 +851,13 @@ function M.probe(target)
 	if hs and hs.caps.turns then
 		refresh_remote(hs)
 		if remote_turn(target) then
-			return { running = true, state = "working", explicit = true }
+			return { running = true, state = "working", explicit = true, meta = meta }
 		end
 	end
 	if rec and rec.state == "done" then
-		return { running = true, state = "done", explicit = true }
+		return { running = true, state = "done", explicit = true, meta = meta }
 	end
-	return { running = true, state = "idle", explicit = true }
+	return { running = true, state = "idle", explicit = true, meta = meta }
 end
 
 return M

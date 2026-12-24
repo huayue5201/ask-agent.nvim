@@ -11,6 +11,15 @@ cache=$(mktemp -d)
 trap 'rm -rf "$cache"' EXIT
 XDG_CACHE_HOME="$cache"
 export XDG_CACHE_HOME
+# setup() auto-deploys companion files into existing agent dirs and probes tmux:
+# isolate HOME (no ~/.pi or ~/.claude) and the tmux socket dir so tests never touch
+# the developer's real environment or pick up their live panes.
+mkdir -p "$cache/home" "$cache/tmux"
+HOME="$cache/home"
+export HOME
+TMUX_TMPDIR="$cache/tmux"
+export TMUX_TMPDIR
+unset TMUX
 
 fail=0
 for test in tests/*.lua; do

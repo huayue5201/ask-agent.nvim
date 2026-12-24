@@ -269,6 +269,7 @@ function M.probe(mod, target, stale)
 				busy = state == "working",
 				explicit = res.explicit or nil,
 				detail = res.detail or res.msg,
+				meta = type(res.meta) == "table" and res.meta or nil,
 			}
 		elseif ok and res == false then
 			return { running = false, state = "gone" }

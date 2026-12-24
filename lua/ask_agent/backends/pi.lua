@@ -93,6 +93,67 @@ local function waiting_of(entry)
 	}
 end
 
+---Normalise the usage/model fields the extension writes to the registry into the
+---shape views know: `{ model?, provider?, tokens?, cost? }`.
+---@param entry table|nil
+---@return table|nil
+local function meta_of(entry)
+	if type(entry) ~= "table" then
+		return nil
+	end
+	local meta = {}
+	local model = entry.model
+	local provider = entry.provider
+	if type(model) == "table" then
+		provider = provider or model.provider
+		model = model.id and ((type(model.provider) == "string" and model.provider ~= "" and (model.provider .. "/") or "") .. model.id)
+			or model.name
+	end
+	if type(model) == "string" and model ~= "" then
+		meta.model = model
+	elseif type(provider) == "string" and provider ~= "" and type(entry.model_id) == "string" then
+		meta.model = provider .. "/" .. entry.model_id
+	end
+	if type(provider) == "string" and provider ~= "" then
+		meta.provider = provider
+	end
+	local u = entry.usage
+	if type(u) == "table" then
+		local function num(...)
+			for i = 1, select("#", ...) do
+				local n = tonumber(select(i, ...))
+				if n then
+					return n
+				end
+			end
+		end
+		local input = num(u.input, u.input_tokens, u.prompt_tokens)
+		local output = num(u.output, u.output_tokens, u.completion_tokens)
+		local cache_read = num(u.cache_read, u.cacheRead, u.cache_read_input_tokens)
+		local cache_write = num(u.cache_write, u.cacheWrite, u.cache_creation_input_tokens)
+		if input or output or cache_read or cache_write then
+			meta.tokens = {
+				input = input or 0,
+				output = output or 0,
+				cache_read = cache_read or 0,
+				cache_write = cache_write or 0,
+			}
+		end
+		local cost = u.cost
+		if type(cost) == "table" then
+			cost = num(cost.total, cost.input, cost.output)
+		end
+		cost = num(cost, u.total_cost, u.cost_total)
+		if cost then
+			meta.cost = cost
+		end
+	end
+	if meta.model == nil and meta.provider == nil and meta.tokens == nil and meta.cost == nil then
+		return nil
+	end
+	return meta
+end
+
 ---Read the registry directory once; split entries into live and exited instances (most recent first).
 ---Dead entries are kept so the picker can show "not running" instead of silently hiding them.
 ---@return table[] live, table[] dead
@@ -120,6 +181,7 @@ local function scan()
 				local embedded = entry.embedded == true
 				local t = {
 					id = tostring(entry.pid),
+					protocol = tonumber(entry.protocol),
 					-- the process itself: the map finds the pane it runs in when the
 					-- registry predates the `rex` field (see layouts.rex.by_pid)
 					pid = tonumber(entry.pid),
@@ -139,6 +201,7 @@ local function scan()
 					-- a blocking ctx.ui dialog is open: the agent is waiting for the
 					-- user right now (surfaced as `blocked` by probe)
 					waiting = waiting_of(entry),
+					meta = meta_of(entry),
 					avoid = embedded
 							and "embedded pi (driven by codecompanion/ACP): replies only appear in that chat buffer"
 						or nil,
@@ -212,9 +275,13 @@ function M.probe(target)
 		local path = ask_dir() .. "/" .. tostring(target.id) .. ".json"
 		return vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
 	end)
+	local meta
 	if ok and type(entry) == "table" then
 		busy = entry.busy == true
 		waiting = waiting_of(entry)
+		meta = meta_of(entry)
+	else
+		meta = target.meta
 	end
 	-- An open dialog means the agent cannot continue until the user answers, so it
 	-- outranks `busy`. While idle, `select`/`input` prompts are usually the user's
@@ -229,12 +296,13 @@ function M.probe(target)
 			kind = waiting.kind,
 			msg = waiting.title,
 			detail = waiting.title and ("waiting: " .. waiting.title) or "waiting for input",
+			meta = meta,
 		}
 	end
 	if busy then
-		return { running = true, busy = true, detail = "busy" }
+		return { running = true, busy = true, detail = "busy", meta = meta }
 	end
-	return { running = true }
+	return { running = true, meta = meta }
 end
 
 function M.available()

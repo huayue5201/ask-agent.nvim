@@ -23,6 +23,7 @@ vim.api.nvim_buf_set_name(0, "codediff://" .. project .. "/src/a.lua")
 local buf = vim.api.nvim_get_current_buf()
 vim.bo[buf].modified = false
 local virtual = context.capture()
+eq(virtual.pid, vim.fn.getpid(), "the asking nvim instance pid is recorded")
 eq(virtual.virtual, "codediff", "scheme is recorded")
 eq(virtual.path, nil, "a plugin buffer has no path")
 eq(virtual.snapshot, nil, "and is not a snapshot")
@@ -37,6 +38,7 @@ assert(err:find("plugin buffer (codediff://)", 1, true), "and says why: " .. tos
 
 local text = message.render(virtual, "why did this change?")
 assert(text:find("<nvim-context codediff://", 1, true), "the agent is given the buffer name:\n" .. text)
+assert(text:find("\npid: " .. vim.fn.getpid() .. "\n", 1, true), "and the nvim pid:\n" .. text)
 assert(not text:find("codediff://codediff://", 1, true), "the name is not decorated twice")
 
 -- 2. a file inside an extracted tree is a snapshot: readable, but not the file
